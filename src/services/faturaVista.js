@@ -86,11 +86,20 @@ const cent = (v) => Math.round((Number(v) || 0) * 100) / 100;
 const instituicaoEhMercadoPago = (nome) => /mercado[ _-]*pago/i.test(String(nome || ''));
 
 async function ehMercadoPago(cartao) {
-  if (!cartao || !cartao.of_consent_id) return false;
+  if (!cartao) return false;
   try {
     const supabase = require('../db/supabase');
+    // ⚠️ `undefined` = o chamador não pediu a coluna (mesma lição do
+    // `comLimiteUsado`). O detalhe da fatura, o zap e a agenda liam o cartão
+    // sem ela, e o mesmo cartão do MP saía com um valor na lista e outro ali.
+    let consent = cartao.of_consent_id;
+    if (consent === undefined && cartao.id) {
+      const lida = await supabase.from('wallets').select('of_consent_id').eq('id', cartao.id).maybeSingle();
+      consent = lida.data && lida.data.of_consent_id;
+    }
+    if (!consent) return false;
     const { data } = await supabase.from('of_conexoes').select('instituicao')
-      .eq('external_id', String(cartao.of_consent_id)).maybeSingle();
+      .eq('external_id', String(consent)).maybeSingle();
     return instituicaoEhMercadoPago(data && data.instituicao);
   } catch { return false; }
 }
@@ -417,4 +426,4 @@ async function valorExibido(cartaoIn, competencia, st, deps = {}) {
   };
 }
 
-module.exports = { valorExibido, pagoDaPublicada, abatimentosDoCiclo, instituicaoEhMercadoPago, cent };
+module.exports = { valorExibido, pagoDaPublicada, abatimentosDoCiclo, instituicaoEhMercadoPago, ehMercadoPago, cent };

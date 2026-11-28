@@ -96,5 +96,44 @@ caso('outros emissores ficam de fora (o ruído deles zerava fatura em aberto)', 
   for (const n of ['Nubank', 'CAIXA', 'Bradesco', 'Banco Inter', 'Mercado', '', null]) assert.ok(!instituicaoEhMercadoPago(n), String(n));
 });
 
-console.log(`\n${ok} ok · ${falhou} falharam`);
-process.exit(falhou ? 1 : 0);
+// ── §6 o MP é reconhecido mesmo quando o chamador não pediu a coluna ──────
+// O detalhe da fatura, o zap e a agenda liam o cartão sem `of_consent_id`: o
+// mesmo cartão saía com um valor na lista e outro ali (28/11/2026).
+const lidas = [];
+let quebrar = false;
+const alvo = require.resolve('../src/db/supabase');
+require.cache[alvo] = { id: alvo, filename: alvo, loaded: true, exports: {
+  from(tabela) {
+    const f = {};
+    const q = {
+      select() { return q; }, eq(c, v) { f[c] = v; return q; },
+      async maybeSingle() {
+        lidas.push(tabela);
+        if (quebrar) throw new Error('rede');
+        if (tabela === 'wallets') return { data: { of_consent_id: f.id === 'cartao-mp' ? 'c-mp' : null } };
+        return { data: { instituicao: f.external_id === 'c-mp' ? 'Mercado Pago' : 'Nubank' } };
+      },
+    };
+    return q;
+  },
+} };
+const { ehMercadoPago } = require('../src/services/faturaVista');
+(async () => {
+  console.log('§6 cartão sem a coluna of_consent_id');
+  const testar = async (nome, cartao, esperado, tabelas) => {
+    lidas.length = 0;
+    const r = await ehMercadoPago(cartao);
+    caso(nome, () => { assert.strictEqual(r, esperado); assert.deepStrictEqual([...lidas], tabelas); });
+  };
+  await testar('sem a coluna: lê do cartão e reconhece', { id: 'cartao-mp' }, true, ['wallets', 'of_conexoes']);
+  await testar('com a coluna: não lê o cartão', { id: 'cartao-mp', of_consent_id: 'c-mp' }, true, ['of_conexoes']);
+  await testar('outro banco', { id: 'x', of_consent_id: 'c-nu' }, false, ['of_conexoes']);
+  await testar('coluna nula (sem conexão): nada a ler', { id: 'x', of_consent_id: null }, false, []);
+  await testar('sem a coluna e sem conexão', { id: 'cartao-manual' }, false, ['wallets']);
+  await testar('sem cartão', null, false, []);
+  quebrar = true;
+  await testar('leitura que falha: não é MP (fica o cálculo de sempre)', { id: 'cartao-mp' }, false, ['wallets']);
+
+  console.log(`${ok} ok · ${falhou} falharam`);
+  process.exit(falhou ? 1 : 0);
+})();
