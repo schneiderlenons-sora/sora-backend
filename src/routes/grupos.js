@@ -5,7 +5,8 @@ const auth     = require('../middlewares/auth');
 const { exigirPermissao } = require('../middlewares/permissao');
 const { nanoid } = require('nanoid');
 const norm     = p => p?.replace(/\D/g, '');
-const { ehGrupoOriginal, podeSairDoGrupo } = require('../services/grupoDoUsuario');
+const { ehGrupoOriginal } = require('../services/grupoDoUsuario');
+const { sairDoGrupo } = require('../services/sairDoGrupo');
 
 async function getUser(req) {
   const { data } = await supabase.from('users').select('*').eq('id', req.authUser?.id || '__none__').single();
@@ -239,68 +240,14 @@ router.post('/criar', auth, async (req, res) => {
   } catch (err) { res.status(500).json({ erro: err.message }); }
 });
 
-// DELETE /sair/:grupo_id — sai do grupo. Não pode sair do grupo Pessoal
+// DELETE /sair/:grupo_id — sai do grupo. A regra mora em services/sairDoGrupo:
+// sair NUNCA apaga dados (só um grupo vazio).
 router.delete('/sair/:grupo_id', auth, async (req, res) => {
   try {
-    const { phone } = req.body;
     const user = await getUser(req);
     if (!user) return res.status(404).json({ erro: 'Usuário não encontrado.' });
-    const grupoId = req.params.grupo_id;
-
-    const { data: grupo } = await supabase.from('grupos')
-      .select('id, nome, dono_id, created_at').eq('id', grupoId).single();
-    if (!grupo) return res.status(404).json({ erro: 'Grupo não encontrado.' });
-
-    // O grupo que nasceu com a conta não se abandona, mesmo renomeado. Sair dele
-    // passava a posse (e o histórico) pro convidado e deixava a conta sem grupo.
-    if (!podeSairDoGrupo(grupo, user)) {
-      return res.status(400).json({ erro: 'Este é o grupo principal da sua conta, então não dá pra sair dele. Você pode remover os outros membros ou criar um novo grupo.' });
-    }
-
-    // Se for dono e há outros membros: transfere admin pro mais antigo
-    if (grupo.dono_id === user.id) {
-      const { data: outros } = await supabase.from('grupo_membros')
-        .select('user_id, created_at').eq('grupo_id', grupoId)
-        .neq('user_id', user.id).order('created_at', { ascending: true }).limit(1);
-      if (outros?.length) {
-        await supabase.from('grupos').update({ dono_id: outros[0].user_id }).eq('id', grupoId);
-        await supabase.from('grupo_membros').update({ papel: 'admin' })
-          .eq('grupo_id', grupoId).eq('user_id', outros[0].user_id);
-      } else {
-        // Sem membros restantes: deleta o grupo
-        await supabase.from('grupos').delete().eq('id', grupoId);
-      }
-    }
-
-    await supabase.from('grupo_membros').delete()
-      .eq('grupo_id', grupoId).eq('user_id', user.id);
-
-    // Se era o grupo ativo, troca para qualquer outro.
-    //
-    // ⚠️ BUG REAL (relato de cliente, ago/2026): esta busca olhava só
-    // `grupo_membros` — mas o grupo Pessoal do próprio usuário (o único que
-    // sempre existe, criado no cadastro) é dono por `grupos.dono_id` e NUNCA
-    // ganha uma linha em `grupo_membros` (é assim desde a criação — ver o
-    // helper de papel logo no topo do arquivo). Quem saía de um grupo
-    // compartilhado sem estar em nenhum outro `grupo_membros` (o caso comum:
-    // só ela e o Pessoal) ficava com `grupo_ativo = null` pra sempre — conta
-    // órfã, TODO comando no WhatsApp respondendo "Erro ao carregar seu
-    // perfil". Agora cai pro grupo mais antigo que o usuário É DONO antes de
-    // aceitar `null`.
-    if (user.grupo_ativo === grupoId) {
-      const { data: prox } = await supabase.from('grupo_membros')
-        .select('grupo_id').eq('user_id', user.id).limit(1).maybeSingle();
-      let novoAtivo = prox?.grupo_id || null;
-      if (!novoAtivo) {
-        const { data: proprio } = await supabase.from('grupos')
-          .select('id').eq('dono_id', user.id)
-          .order('created_at', { ascending: true }).limit(1).maybeSingle();
-        novoAtivo = proprio?.id || null;
-      }
-      await supabase.from('users').update({ grupo_ativo: novoAtivo }).eq('id', user.id);
-    }
-
-    res.json({ ok: true });
+    const r = await sairDoGrupo({ user, grupoId: req.params.grupo_id });
+    res.status(r.status).json(r.corpo);
   } catch (err) { res.status(500).json({ erro: err.message }); }
 });
 
