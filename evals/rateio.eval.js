@@ -216,6 +216,15 @@ console.log('\n── 13. sem rateio_origem (152 nao rodou): cai na MAIOR parte 
   ok(!r.erro, 'ainda funciona sem a coluna');
   eq(r.linha.categoria, 'Alimentação', 'usa a categoria da parte de MAIOR valor');
   ok(/maior parte/i.test(r.aviso || ''), 'e avisa que foi palpite, nao a original');
+  // 03/12/2026: id_curto e UNICO e as partes ainda existem quando a linha
+  // unificada entra. Reaproveitar o codigo de uma parte dava
+  // transacoes_id_curto_key e o desfazer falhava.
+  const r2 = montarDesfazer([
+    parte({ id: 'a', categoria: 'Alimentação', valor: 200, origem: null, extra: { id_curto: 'PARTEA' } }),
+    parte({ id: 'b', categoria: 'Casa', valor: 100, origem: null, extra: { id_curto: 'PARTEB' } }),
+  ]);
+  ok(r2.linha.id_curto && !['PARTEA', 'PARTEB'].includes(r2.linha.id_curto),
+    'sem origem, a linha unificada ganha id_curto NOVO (nunca o de uma parte viva)');
 }
 
 console.log('\n── 14. as chaves de dedup VOLTAM pra linha unificada ──');

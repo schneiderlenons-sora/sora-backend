@@ -256,7 +256,12 @@ function montarDesfazer(partes, fmt = (v) => `R$ ${Number(v || 0).toFixed(2)}`) 
   linha.observacao = principal.observacao || '';
   // ⚠️ O `id_curto` original volta: é o código que o usuário vê e usa no
   // WhatsApp ("apaga a A1B2C3"). Devolver com código novo quebra a referência.
-  linha.id_curto      = (origem && origem.id_curto) || principal.id_curto || idCurto();
+  //
+  // ⚠️ SEM A ORIGEM (152), CÓDIGO NOVO, nunca o de uma parte: `id_curto` é
+  // ÚNICO e a parte ainda existe quando a linha unificada entra (insere →
+  // apaga). Reaproveitar o dela dava `transacoes_id_curto_key` e o desfazer
+  // falhava pra toda divisão feita sem a 152 (medido em 03/12/2026).
+  linha.id_curto      = (origem && origem.id_curto) || idCurto();
   linha.rateio_grupo  = null;
   linha.rateio_origem = null;
 
