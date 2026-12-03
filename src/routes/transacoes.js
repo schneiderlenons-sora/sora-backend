@@ -899,7 +899,43 @@ router.post('/bulk', auth, exigirPermissao('admin', 'escrita'), async (req, res)
 //   · apagar → inserir: se o inserir falhar, o lançamento SUMIU.
 // Entre perder o dinheiro do usuário e contá-lo em dobro por um instante,
 // nenhum dos dois é aceitável — mas só o primeiro é irreversível.
+// ── CHAVES ÚNICAS: SOLTAR ANTES DE INSERIR, DEVOLVER SE DER ERRADO ─────────
+//
+// Chamado de 02/12/2026: "dividir um pix enviado… duplicate key value violates
+// unique constraint uq_transacoes_of_tx". `of_tx_id` (069) e `pluggy_tx_id`
+// (054) têm índice ÚNICO, e a ordem "insere → apaga" deste arquivo punha, por
+// um instante, a linha nova E a antiga com a mesma chave. NENHUM lançamento
+// vindo do banco podia ser dividido (nem juntado de volta).
+//
+// ⚠️ A ORDEM DE ESCRITA CONTINUA A MESMA (nunca apagar antes de inserir). A
+// chave só sai da linha que vai embora logo antes do insert, e TODA falha
+// depois disso devolve a chave antes de responder, porque linha de banco sem
+// `of_tx_id` seria reimportada pelo sync (o valor contado em dobro).
+// `fitid` não tem índice único, então não precisa passar por aqui.
+const CHAVES_UNICAS = ['of_tx_id', 'pluggy_tx_id'];
+
+async function soltarChavesUnicas(linhas, grupoId) {
+  const presas = (linhas || [])
+    .map((l) => ({ id: l.id, chaves: Object.fromEntries(CHAVES_UNICAS.filter((c) => l[c] != null).map((c) => [c, l[c]])) }))
+    .filter((p) => Object.keys(p.chaves).length);
+  const soltas = [];
+  const devolver = async () => {
+    for (const p of soltas) {
+      const { error } = await supabase.from('transacoes').update(p.chaves).eq('id', p.id).eq('grupo_id', grupoId);
+      if (error) console.error(`[rateio] ⚠️ NÃO devolvi as chaves da tx ${p.id}:`, JSON.stringify(p.chaves), error.message);
+    }
+  };
+  for (const p of presas) {
+    const nulos = Object.fromEntries(Object.keys(p.chaves).map((c) => [c, null]));
+    const { error } = await supabase.from('transacoes').update(nulos).eq('id', p.id).eq('grupo_id', grupoId);
+    if (error) { await devolver(); throw error; }
+    soltas.push(p);
+  }
+  return devolver;
+}
+
 router.post('/:id/rateio', auth, exigirPermissao('admin', 'escrita'), async (req, res) => {
+  let devolverChaves = null;
   try {
     const partes = req.body?.partes;
 
@@ -911,6 +947,9 @@ router.post('/:id/rateio', auth, exigirPermissao('admin', 'escrita'), async (req
     const grupo = randomUUID();
     const { erro, linhas } = montarRateio(tx, partes, grupo);
     if (erro) return res.status(422).json({ erro });
+
+    // 0) a original solta as chaves únicas que a 1ª parte vai herdar
+    devolverChaves = await soltarChavesUnicas([tx], req.grupoId);
 
     // 1) as partes entram
     // ⚠️ `let`, não `const`: quando o insert falha o Supabase devolve
@@ -931,13 +970,15 @@ router.post('/:id/rateio', auth, exigirPermissao('admin', 'escrita'), async (req
       if (/rateio_grupo|rateio_origem/i.test(eIns.message || '')) {
         const semRotulos = linhas.map(({ rateio_grupo, rateio_origem, ...resto }) => resto);
         const retry = await supabase.from('transacoes').insert(semRotulos).select('id');
-        if (retry.error) return res.status(500).json({ erro: retry.error.message });
+        if (retry.error) { await devolverChaves(); return res.status(500).json({ erro: retry.error.message }); }
         criadas = retry.data || [];
       } else {
+        await devolverChaves();
         return res.status(500).json({ erro: eIns.message });
       }
     }
     if (!criadas || !criadas.length) {
+      await devolverChaves();
       return res.status(500).json({ erro: 'Não consegui criar as partes.' });
     }
 
@@ -946,13 +987,18 @@ router.post('/:id/rateio', auth, exigirPermissao('admin', 'escrita'), async (req
       .delete().eq('id', tx.id).eq('grupo_id', req.grupoId);
     if (eDel) {
       // Desfaz as partes pra não deixar o valor contado em dobro.
+      // ⚠️ Partes fora ANTES de devolver as chaves: a 1ª parte as carrega.
       const ids = (criadas || []).map((r) => r.id);
       if (ids.length) await supabase.from('transacoes').delete().in('id', ids);
+      await devolverChaves();
       return res.status(500).json({ erro: `Não consegui remover o lançamento original: ${eDel.message}` });
     }
 
     res.json({ ok: true, grupo, partes: (criadas || []).length });
-  } catch (err) { res.status(500).json({ erro: err.message }); }
+  } catch (err) {
+    if (devolverChaves) await devolverChaves().catch(() => {});
+    res.status(500).json({ erro: err.message });
+  }
 });
 
 // POST /api/transacoes/rateio/:grupo/desfazer — junta as partes de volta.
@@ -967,6 +1013,7 @@ router.post('/:id/rateio', auth, exigirPermissao('admin', 'escrita'), async (req
 // RECUSA quando as partes divergem em conta/tipo/pago/transferência: aí o
 // efeito deixaria de ser zero e o saldo do usuário mudaria sem ele pedir.
 router.post('/rateio/:grupo/desfazer', auth, exigirPermissao('admin', 'escrita'), async (req, res) => {
+  let devolverChaves = null;
   try {
     const { data: partes, error: eGet } = await supabase.from('transacoes')
       .select('*').eq('rateio_grupo', req.params.grupo).eq('grupo_id', req.grupoId);
@@ -986,6 +1033,9 @@ router.post('/rateio/:grupo/desfazer', auth, exigirPermissao('admin', 'escrita')
     const { erro, linha, ids, aviso } = montarDesfazer(partes, await formatadorDoGrupo(req.grupoId));
     if (erro) return res.status(422).json({ erro });
 
+    // 0) as partes soltam as chaves únicas que a linha unificada vai herdar
+    devolverChaves = await soltarChavesUnicas(partes.filter((p) => ids.includes(p.id)), req.grupoId);
+
     // 1) a linha unificada entra
     let { data: criada, error: eIns } = await supabase.from('transacoes')
       .insert(linha).select('id').single();
@@ -993,13 +1043,14 @@ router.post('/rateio/:grupo/desfazer', auth, exigirPermissao('admin', 'escrita')
       if (/rateio_grupo|rateio_origem/i.test(eIns.message || '')) {
         const { rateio_grupo, rateio_origem, ...semRotulos } = linha;
         const retry = await supabase.from('transacoes').insert(semRotulos).select('id').single();
-        if (retry.error) return res.status(500).json({ erro: retry.error.message });
+        if (retry.error) { await devolverChaves(); return res.status(500).json({ erro: retry.error.message }); }
         criada = retry.data;
       } else {
+        await devolverChaves();
         return res.status(500).json({ erro: eIns.message });
       }
     }
-    if (!criada) return res.status(500).json({ erro: 'Não consegui recriar o lançamento.' });
+    if (!criada) { await devolverChaves(); return res.status(500).json({ erro: 'Não consegui recriar o lançamento.' }); }
 
     // 2) as partes saem
     //
@@ -1011,12 +1062,17 @@ router.post('/rateio/:grupo/desfazer', auth, exigirPermissao('admin', 'escrita')
       .delete().in('id', ids).eq('grupo_id', req.grupoId);
     if (eDel) {
       // Desfaz a linha nova, pra não deixar o valor contado em dobro.
+      // ⚠️ Linha nova fora ANTES de devolver as chaves: ela as carrega.
       await supabase.from('transacoes').delete().eq('id', criada.id);
+      await devolverChaves();
       return res.status(500).json({ erro: `Não consegui remover as partes: ${eDel.message}` });
     }
 
     res.json({ ok: true, id: criada.id, partes: ids.length, aviso: aviso || null });
-  } catch (err) { res.status(500).json({ erro: err.message }); }
+  } catch (err) {
+    if (devolverChaves) await devolverChaves().catch(() => {});
+    res.status(500).json({ erro: err.message });
+  }
 });
 
 // PUT /api/transacoes/:id — edita (update PARCIAL: só os campos enviados)
