@@ -934,6 +934,31 @@ async function soltarChavesUnicas(linhas, grupoId) {
   return devolver;
 }
 
+// Insere tirando SÓ a coluna de rótulo que o banco disser que não existe.
+//
+// ⚠️ Antes tirava as DUAS (rateio_grupo e rateio_origem) quando faltava uma.
+// Medido em 03/12/2026: a 152 (rateio_origem) não rodou e a 151 (rateio_grupo)
+// sim. As partes saíam sem rateio_grupo e o "voltar ao normal" respondia 404
+// pra TODA divisão. Tirando só a que falta, o vínculo entre as partes fica.
+// Até 2 tentativas extras: o Postgres cita uma coluna por vez.
+const ROTULOS_RATEIO = ['rateio_grupo', 'rateio_origem'];
+async function inserirRateio(linhas, { unica = false } = {}) {
+  let lista = linhas;
+  const tirar = new Set();
+  for (let tentativa = 0; tentativa <= ROTULOS_RATEIO.length; tentativa++) {
+    let q = supabase.from('transacoes').insert(lista).select('id');
+    if (unica) q = q.single();
+    const r = await q;
+    if (!r.error) return r;
+    const falta = ROTULOS_RATEIO.find((c) => !tirar.has(c) && new RegExp(c, 'i').test(r.error.message || ''));
+    if (!falta) return r;
+    tirar.add(falta);
+    const semFalta = (l) => Object.fromEntries(Object.entries(l).filter(([k]) => !tirar.has(k)));
+    lista = Array.isArray(linhas) ? linhas.map(semFalta) : semFalta(linhas);
+  }
+  return { data: null, error: { message: 'Não consegui gravar o lançamento.' } };
+}
+
 router.post('/:id/rateio', auth, exigirPermissao('admin', 'escrita'), async (req, res) => {
   let devolverChaves = null;
   try {
@@ -952,30 +977,14 @@ router.post('/:id/rateio', auth, exigirPermissao('admin', 'escrita'), async (req
     devolverChaves = await soltarChavesUnicas([tx], req.grupoId);
 
     // 1) as partes entram
-    // ⚠️ `let`, não `const`: quando o insert falha o Supabase devolve
-    // `data: null`, e o retry abaixo precisa REATRIBUIR a lista. Mexer em
-    // `criadas` como se fosse array (`.length = 0`) estourava TypeError
-    // justamente no caminho de erro — o pior lugar pra ter um segundo erro.
-    let { data: criadas, error: eIns } = await supabase.from('transacoes')
-      .insert(linhas).select('id');
+    // Sem a 151/152 as colunas não existem: `inserirRateio` tira só a que
+    // falta, pra a função valer antes das migrations. As duas são só RÓTULO — o
+    // que se perde é o vínculo entre as partes (151) ou a categoria original
+    // (152; aí o desfazer cai no palpite da maior parte), nunca o dinheiro.
+    const { data: criadas, error: eIns } = await inserirRateio(linhas);
     if (eIns) {
-      // Sem a 151/152 as colunas não existem: tenta de novo sem elas, pra a
-      // função valer mesmo antes das migrations. As duas são só RÓTULO — o que
-      // se perde é o vínculo entre as partes e a memória da categoria original
-      // (aí o desfazer cai no palpite da maior parte), nunca o dinheiro.
-      //
-      // ⚠️ Testa as DUAS colunas: quando só a 152 falta, a mensagem do Postgres
-      // cita `rateio_origem`, e um teste só de `rateio_grupo` não casaria — o
-      // rateio inteiro passaria a responder 500 pra todo mundo.
-      if (/rateio_grupo|rateio_origem/i.test(eIns.message || '')) {
-        const semRotulos = linhas.map(({ rateio_grupo, rateio_origem, ...resto }) => resto);
-        const retry = await supabase.from('transacoes').insert(semRotulos).select('id');
-        if (retry.error) { await devolverChaves(); return res.status(500).json({ erro: retry.error.message }); }
-        criadas = retry.data || [];
-      } else {
-        await devolverChaves();
-        return res.status(500).json({ erro: eIns.message });
-      }
+      await devolverChaves();
+      return res.status(500).json({ erro: eIns.message });
     }
     if (!criadas || !criadas.length) {
       await devolverChaves();
@@ -1037,18 +1046,10 @@ router.post('/rateio/:grupo/desfazer', auth, exigirPermissao('admin', 'escrita')
     devolverChaves = await soltarChavesUnicas(partes.filter((p) => ids.includes(p.id)), req.grupoId);
 
     // 1) a linha unificada entra
-    let { data: criada, error: eIns } = await supabase.from('transacoes')
-      .insert(linha).select('id').single();
+    const { data: criada, error: eIns } = await inserirRateio(linha, { unica: true });
     if (eIns) {
-      if (/rateio_grupo|rateio_origem/i.test(eIns.message || '')) {
-        const { rateio_grupo, rateio_origem, ...semRotulos } = linha;
-        const retry = await supabase.from('transacoes').insert(semRotulos).select('id').single();
-        if (retry.error) { await devolverChaves(); return res.status(500).json({ erro: retry.error.message }); }
-        criada = retry.data;
-      } else {
-        await devolverChaves();
-        return res.status(500).json({ erro: eIns.message });
-      }
+      await devolverChaves();
+      return res.status(500).json({ erro: eIns.message });
     }
     if (!criada) { await devolverChaves(); return res.status(500).json({ erro: 'Não consegui recriar o lançamento.' }); }
 
