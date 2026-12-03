@@ -2,12 +2,8 @@ const supabase = require('../db/supabase');
 const { enviarTexto } = require('../services/mensageiro');
 // Dinheiro na moeda do GRUPO (Fase 3 do plano da moeda base) — nunca "R$" cravado.
 const { formatadorDoGrupo } = require('../services/moeda');
-
-// Normaliza nome de categoria pra casar transações ↔ limites (subcategoria conta
-// pro limite da categoria-pai). Espelha o limpaCat de handlers/transacoes.js.
-function limpaCat(s) {
-  return String(s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').trim();
-}
+const { buscarLimitesDoMes, gravarLimite, nomesDoLimite, limpaCat } = require('../services/limites');
+const { ehTransferencia } = require('../services/resumoTransacoes');
 
 // Linha "Nome: gasto de limite (pct%)" com bolinha de status por consumo.
 function linhaLimite(nome, gasto, limite, fmt, extra = '') {
@@ -18,16 +14,19 @@ function linhaLimite(nome, gasto, limite, fmt, extra = '') {
 
 module.exports = async function handleLimites(data, ctx) {
   const { phone, grupoId, user } = ctx;
-  const mesRef = new Date().toISOString().slice(0,7);
+  const mesRef = new Date().toLocaleDateString('en-CA', { timeZone: 'America/Sao_Paulo' }).slice(0, 7);
   const fmt = await formatadorDoGrupo(grupoId);
 
   if (data.acao === 'set_limite') {
     const cat = data.categoria.charAt(0).toUpperCase() + data.categoria.slice(1).toLowerCase();
-    await supabase.from('category_limits').upsert(
-      { grupo_id: grupoId, categoria: cat, limite_mensal: data.valor, mes_referencia: mesRef },
-      { onConflict: 'grupo_id,categoria,mes_referencia' }
-    );
-    await enviarTexto(phone, `🔔 Limite de *${cat}* definido: ${fmt(parseFloat(data.valor))}/mês.`);
+    // Definir pelo zap também reativa um limite que estava pausado.
+    const r = await gravarLimite({ grupoId, categoria: cat, valor: data.valor, ativo: true, ref: mesRef });
+    if (r.error) {
+      console.error('[limites] set_limite:', r.error.message);
+      await enviarTexto(phone, 'Não consegui salvar esse limite agora. Tente de novo em instantes.');
+      return;
+    }
+    await enviarTexto(phone, `🔔 Limite de *${r.data.categoria}* definido: ${fmt(parseFloat(data.valor))}/mês.`);
     return;
   }
 
@@ -44,11 +43,13 @@ module.exports = async function handleLimites(data, ctx) {
     const fimMes = `${prox.getFullYear()}-${String(prox.getMonth() + 1).padStart(2, '0')}-01`;
 
     // Gastos do mês do grupo — base pra calcular quanto já foi gasto de cada limite
-    const { data: gastosRows } = await supabase
-      .from('transacoes').select('valor, categoria')
+    // Mesma soma da aba Limites e do alerta (sem transferência/pagamento de fatura).
+    const q = (campos) => supabase.from('transacoes').select(campos)
       .eq('grupo_id', grupoId).eq('tipo', 'Gasto')
       .gte('data', `${mesRef}-01`).lt('data', fimMes);
-    const gastos = gastosRows || [];
+    let rg = await q('valor, categoria, transferencia, ignorar_em');
+    if (rg.error) rg = await q('valor, categoria, transferencia');
+    const gastos = (rg.data || []).filter((g) => !ehTransferencia(g));
     const gastoTotal = gastos.reduce((s, g) => s + (g.valor || 0), 0);
 
     // Limite GERAL (users.meta_mensal do grupo) — antes era ignorado aqui
@@ -62,10 +63,9 @@ module.exports = async function handleLimites(data, ctx) {
     } catch { /* tolerante */ }
 
     // Limites POR CATEGORIA do mês
-    const { data: limitesRows } = await supabase.from('category_limits')
-      .select('categoria, limite_mensal, ativo')
-      .eq('grupo_id', grupoId).eq('mes_referencia', mesRef);
-    const limitesCat = (limitesRows || []).filter(l => l.ativo !== false && l.limite_mensal);
+    const { data: limitesRows, error: erroLimites } = await buscarLimitesDoMes(grupoId, mesRef);
+    if (erroLimites) console.warn('[limites] meus_limites:', erroLimites.message);
+    const limitesCat = (limitesRows || []).filter(l => l.ativo !== false);
 
     const temGeral = metaGeral > 0;
     if (!temGeral && !limitesCat.length) {
@@ -84,10 +84,7 @@ module.exports = async function handleLimites(data, ctx) {
       linhas.push(linhaLimite('Geral (todos os gastos)', gastoTotal, metaGeral, fmt, metaAtiva ? '' : ' _(pausado)_'));
     }
     for (const lim of limitesCat) {
-      const alvo = limpaCat(lim.categoria);
-      const nomes = new Set([alvo]);
-      const cat = (cats || []).find(c => limpaCat(c.nome) === alvo);
-      if (cat) (cats || []).filter(c => c.parent_id === cat.id).forEach(c => nomes.add(limpaCat(c.nome)));
+      const nomes = new Set(nomesDoLimite(lim.categoria, cats));
       const gastoCat = gastos
         .filter(g => nomes.has(limpaCat(g.categoria)))
         .reduce((s, g) => s + (g.valor || 0), 0);

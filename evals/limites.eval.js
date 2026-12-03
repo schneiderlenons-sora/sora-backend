@@ -8,7 +8,7 @@
 // Rodar:  npm run eval:limites
 // =============================================================================
 const { templateLimite, ALVO_GERAL, ALVO_GERAL_ANUAL, limpaCat,
-        ehChaveAnual, chaveDoPeriodo } = require('../src/services/limites');
+        ehChaveAnual, chaveDoPeriodo, limitesDoMes } = require('../src/services/limites');
 
 const falhas = [];
 const ok = (c, m) => { if (!c) falhas.push(m); };
@@ -147,6 +147,40 @@ console.log('── 6. limite anual ──');
   const fraseAno = `Aviso sobre o seu limite de ${ALVO_GERAL_ANUAL}.`;
   eq(fraseAno, 'Aviso sobre o seu limite de gasto geral do ano.', 'frase anual montada');
   ok(ALVO_GERAL_ANUAL !== ALVO_GERAL, 'anual e mensal tem rotulos distintos');
+}
+console.log('  ok');
+
+// ── 7. Herança: o teto mensal continua valendo ─────────────────────────────
+console.log('── 7. herança ──');
+{
+  const l = (categoria, mes_referencia, limite_mensal = 100, extra = {}) =>
+    ({ id: `${categoria}-${mes_referencia}`, categoria, mes_referencia, limite_mensal, ativo: true, ...extra });
+  const ver = (linhas, mes) => limitesDoMes(linhas, mes)
+    .map((x) => `${x.categoria}:${x.limite_mensal}:${x.ativo !== false}`).sort().join(' ');
+
+  const nov = [l('Lazer', '2026-11', 250, { alerta_enviado: true }), l('Saúde', '2026-11', 70)];
+  eq(ver(nov, '2026-12'), 'Lazer:250:true Saúde:70:true', 'novembro vale em dezembro');
+  eq(ver(nov, '2027-03'), 'Lazer:250:true Saúde:70:true', 'atravessa a virada do ano');
+  eq(limitesDoMes(nov, '2026-12')[0].alerta_enviado, false, 'aviso é por mês');
+  eq(limitesDoMes(nov, '2026-12')[0].herdado_de, '2026-11', 'marca a origem');
+  eq(limitesDoMes(nov, '2026-11')[0].alerta_enviado, true, 'no próprio mês a flag vale');
+  // Caso do chamado: recadastrou só um em dezembro e os outros seguem.
+  eq(ver([...nov, l('Lazer', '2026-12', 300)], '2026-12'), 'Lazer:300:true Saúde:70:true', 'o mais novo vence, por categoria');
+  eq(ver([...nov, l('lazer', '2026-12', 300)], '2026-12'), 'Saúde:70:true lazer:300:true', 'caixa diferente é o mesmo limite');
+  // Apagado (teto 0) não volta, nem nos meses seguintes.
+  const apagado = [...nov, l('Lazer', '2026-12', 0, { ativo: false })];
+  eq(ver(apagado, '2026-12'), 'Saúde:70:true', 'apagado some');
+  eq(ver(apagado, '2027-02'), 'Saúde:70:true', 'apagado não ressuscita');
+  eq(ver(apagado, '2026-11'), 'Lazer:250:true Saúde:70:true', 'o histórico fica');
+  eq(ver([...apagado, l('Lazer', '2027-01', 90)], '2027-02'), 'Lazer:90:true Saúde:70:true', 'recriado volta');
+  // Pausado continua pausado.
+  eq(ver([...nov, l('Saúde', '2026-12', 70, { ativo: false })], '2027-01'), 'Lazer:250:true Saúde:70:false', 'pausado segue pausado');
+  // Antes do início da herança cada mês é o que foi gravado.
+  eq(ver([l('Pet', '2026-09')], '2026-12'), '', 'setembro não ressuscita');
+  eq(ver([l('Pet', '2026-09')], '2026-10'), '', 'passado continua igual');
+  eq(ver([l('Pet', '2026-09')], '2026-09'), 'Pet:100:true', 'mês antigo mostra o dele');
+  eq(ver([l('Carro', '2026', 5000)], '2027-01'), '', 'anual não vira mensal');
+  eq(ver([l('Futuro', '2027-02')], '2026-12'), '', 'futuro não vale antes');
 }
 console.log('  ok');
 

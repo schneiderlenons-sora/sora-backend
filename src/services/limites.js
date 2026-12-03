@@ -218,9 +218,8 @@ async function verificarLimite(grupoId, phone, user) {
   gastos = gastos.filter((g) => !ehTransferencia(g));
 
   // ── Limites POR CATEGORIA (subcategoria conta pro pai) ─────────────────────
-  const { data: limites } = await supabase
-    .from('category_limits').select('*')
-    .eq('grupo_id', grupoId).eq('mes_referencia', mesRef);
+  const { data: limites, error: erroLimites } = await buscarLimitesDoMes(grupoId, mesRef);
+  if (erroLimites) console.warn('[limites] leitura dos tetos:', erroLimites.message);
 
   if (limites?.length) {
     const { data: cats } = await supabase
@@ -246,8 +245,8 @@ async function verificarLimite(grupoId, phone, user) {
         // Só marca se saiu de verdade — senão o aviso do mês morre num envio
         // que falhou e o teto estoura calado. A próxima escrita tenta de novo.
         if (enviado) {
-          await supabase.from('category_limits')
-            .update({ alerta_enviado: true }).eq('id', limite.id);
+          const m = await marcarAlertaEnviado(limite);
+          if (m.error) console.warn('[limites] flag alerta:', m.error.message);
         }
       }
     }
@@ -436,7 +435,130 @@ function chaveDoPeriodo(periodo, ref, hojeISO) {
     : String(ref || hoje).slice(0, 7);
 }
 
+// ── HERANÇA: O LIMITE MENSAL CONTINUA VALENDO NOS MESES SEGUINTES ───────────
+//
+// Cada linha de `category_limits` mensal vale do mês dela em diante, até
+// aparecer outra da MESMA categoria num mês posterior. Sem isso o teto sumia na
+// virada do mês (chamado de 02/12/2026).
+//
+// ⚠️ APAGAR NÃO É `delete`: é gravar no mês uma linha com teto 0 (`ativo:false`).
+// Um `delete` faria o teto do mês anterior reaparecer. Ver `removerLimite`.
+//
+// ⚠️ A herança começa em 2026-11. Antes disso cada mês nascia vazio e o apagado
+// não deixava rastro: herdar de mais longe ressuscitaria limite excluído.
+//
+// ⚠️ O teto ANUAL não é herdado. O painel espelha esta régua em
+// sora-frontend/lib/limite-heranca.ts (eval de lá compara contra esta).
+const INICIO_HERANCA = '2026-11';
+
+const ehRemovido = (l) => !(Number(l?.limite_mensal) > 0);
+
+/** Os limites MENSAIS que valem em `mes` ('AAAA-MM'), a partir das linhas cruas. */
+function limitesDoMes(linhas, mes) {
+  const piso = mes < INICIO_HERANCA ? mes : INICIO_HERANCA;
+  const porCategoria = new Map();
+  for (const l of linhas || []) {
+    const ref = String(l.mes_referencia || '');
+    if (ehChaveAnual(ref) || ref < piso || ref > mes) continue;
+    const chave = limpaCat(l.categoria);
+    const atual = porCategoria.get(chave);
+    if (!atual || ref > atual.ref) porCategoria.set(chave, { ref, linhas: [l] });
+    else if (ref === atual.ref) atual.linhas.push(l);
+  }
+  return [...porCategoria.values()]
+    .flatMap((g) => g.linhas)
+    .filter((l) => !ehRemovido(l))
+    // Linha herdada: o aviso é POR MÊS, então o `alerta_enviado` do mês de
+    // origem não vale aqui.
+    .map((l) => (l.mes_referencia === mes
+      ? l
+      : { ...l, mes_referencia: mes, alerta_enviado: false, herdado_de: l.mes_referencia }));
+}
+
+/** Lê do banco e resolve. Devolve `{ data, error }` como o Supabase. */
+async function buscarLimitesDoMes(grupoId, mes) {
+  const piso = mes < INICIO_HERANCA ? mes : INICIO_HERANCA;
+  const { data, error } = await supabase.from('category_limits').select('*')
+    .eq('grupo_id', grupoId).gte('mes_referencia', piso).lte('mes_referencia', mes);
+  return { data: error ? null : limitesDoMes(data, mes), error };
+}
+
+/**
+ * Cria ou altera um teto. O que não vier (`percentual_alerta`, `ativo`) é
+ * mantido do limite que já valia no mês — inclusive o herdado.
+ */
+async function gravarLimite({ grupoId, categoria, valor, percentual, ativo, periodo, ref }) {
+  const mesRef = chaveDoPeriodo(periodo, ref);
+  const anual = periodo === 'anual';
+  let vigentes;
+  if (anual) {
+    const r = await supabase.from('category_limits').select('*')
+      .eq('grupo_id', grupoId).eq('mes_referencia', mesRef);
+    if (r.error) return r;
+    vigentes = (r.data || []).filter((l) => !ehRemovido(l));
+  } else {
+    const r = await buscarLimitesDoMes(grupoId, mesRef);
+    if (r.error) return r;
+    vigentes = r.data;
+  }
+  const antes = vigentes.find((l) => l.categoria === categoria)
+    || vigentes.find((l) => limpaCat(l.categoria) === limpaCat(categoria));
+
+  const payload = {
+    grupo_id: grupoId,
+    categoria: antes?.categoria || categoria,
+    limite_mensal: valor,
+    percentual_alerta: percentual || antes?.percentual_alerta || 80,
+    mes_referencia: mesRef,
+    ativo: typeof ativo === 'boolean' ? ativo : antes?.ativo !== false,
+  };
+  const grava = (p) => supabase.from('category_limits')
+    .upsert(p, { onConflict: 'grupo_id,categoria,mes_referencia' }).select().single();
+  // `periodo` é tolerante: sem a migration 171 a coluna não existe.
+  const r = await grava({ ...payload, periodo: anual ? 'anual' : 'mensal' });
+  return r.error ? grava(payload) : r;
+}
+
+/** Apaga um teto sem deixar o do mês anterior voltar. */
+async function removerLimite(grupoId, id) {
+  const { data: l, error } = await supabase.from('category_limits').select('*')
+    .eq('id', id).eq('grupo_id', grupoId).maybeSingle();
+  if (error || !l) return { error };
+
+  const ref = String(l.mes_referencia || '');
+  if (ehChaveAnual(ref) || ref < INICIO_HERANCA) {
+    return supabase.from('category_limits').delete().eq('id', l.id);
+  }
+  // O mês de origem fica intacto (histórico); o marcador entra do mês atual em
+  // diante.
+  const hoje = chaveDoPeriodo('mensal');
+  return supabase.from('category_limits').upsert({
+    grupo_id: grupoId, categoria: l.categoria,
+    mes_referencia: ref > hoje ? ref : hoje,
+    limite_mensal: 0, ativo: false, alerta_enviado: false,
+    percentual_alerta: l.percentual_alerta || 80,
+  }, { onConflict: 'grupo_id,categoria,mes_referencia' });
+}
+
+/** Marca o aviso do mês. Limite herdado ganha aqui a linha do mês corrente. */
+async function marcarAlertaEnviado(l) {
+  if (!l.herdado_de) {
+    return supabase.from('category_limits').update({ alerta_enviado: true }).eq('id', l.id);
+  }
+  const r = await supabase.from('category_limits').insert({
+    grupo_id: l.grupo_id, categoria: l.categoria, mes_referencia: l.mes_referencia,
+    limite_mensal: l.limite_mensal, percentual_alerta: l.percentual_alerta,
+    ativo: l.ativo !== false, alerta_enviado: true,
+  });
+  if (!r.error) return r;
+  // A linha do mês nasceu no meio do caminho: só a flag, sem pisar no valor.
+  return supabase.from('category_limits').update({ alerta_enviado: true })
+    .eq('grupo_id', l.grupo_id).eq('categoria', l.categoria).eq('mes_referencia', l.mes_referencia);
+}
+
 module.exports = {
+  INICIO_HERANCA, ehRemovido, limitesDoMes, buscarLimitesDoMes,
+  gravarLimite, removerLimite, marcarAlertaEnviado,
   verificarLimite, verificarLimiteEmBackground, verificarLimiteAnual, avisarGrupo,
   templateLimite, ALVO_GERAL, ALVO_GERAL_ANUAL, limpaCat, nomesDoLimite,
   ehChaveAnual, chaveDoPeriodo,

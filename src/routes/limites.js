@@ -9,6 +9,10 @@
 // ⚠️ `limite_mensal` é o nome da coluna nos DOIS casos — leia como "o teto
 // daquela linha". Renomear exigiria tocar em toda query de limite (rotas,
 // handler do zap, serviço de alerta e painel): risco alto por ganho cosmético.
+//
+// ⚠️ O MENSAL É HERDADO pelos meses seguintes e apagar grava um marcador de
+// teto 0. Ler, gravar e apagar passam por `services/limites` — nunca filtrar
+// `mes_referencia` do mensal direto aqui.
 // =============================================================================
 const express  = require('express');
 const router   = express.Router();
@@ -27,7 +31,9 @@ const anoSP   = () => hojeSP().slice(0, 4);
 // ⚠️ FONTE ÚNICA no serviço, não uma cópia aqui. A rota, o alerta e o painel
 // têm de concordar em qual linha é anual — três cópias dessa comparação seriam
 // três chances de um teto anual ser lido como mensal (ou sumir da tela).
-const { chaveDoPeriodo, ehChaveAnual } = require('../services/limites');
+const {
+  ehChaveAnual, ehRemovido, limitesDoMes, buscarLimitesDoMes, gravarLimite, removerLimite, INICIO_HERANCA,
+} = require('../services/limites');
 
 async function getGrupoId(req) {
   const { data } = await supabase.from('users')
@@ -54,10 +60,11 @@ router.get('/:phone', auth, async (req, res) => {
       .eq('id', req.authUser?.id || '__none__').single()
       .then((r) => r.data, () => null);
 
-    // Uma consulta só pros dois: '2026' e '2026-09' na mesma lista.
-    const { data: limites } = await supabase.from('category_limits')
-      .select('*').eq('grupo_id', grupoId).in('mes_referencia', [mes, ano]);
-
+    const [doMes, doAno] = await Promise.all([
+      buscarLimitesDoMes(grupoId, mes),
+      supabase.from('category_limits').select('*').eq('grupo_id', grupoId).eq('mes_referencia', ano),
+    ]);
+    if (doMes.error || doAno.error) throw (doMes.error || doAno.error);
 
     res.json({
       meta_mensal:               user?.meta_mensal || 0,
@@ -68,8 +75,8 @@ router.get('/:phone', auth, async (req, res) => {
       meta_anual_ativo:          anual?.meta_anual_ativo ?? true,
       meta_anual_alerta_ativo:   anual?.meta_anual_alerta_ativo ?? true,
       meta_anual_alerta_pct:     anual?.meta_anual_alerta_pct ?? 80,
-      categorias:                (limites || []).filter((l) => !ehChaveAnual(l.mes_referencia)),
-      categorias_ano:            (limites || []).filter((l) => ehChaveAnual(l.mes_referencia)),
+      categorias:                doMes.data,
+      categorias_ano:            (doAno.data || []).filter((l) => !ehRemovido(l)),
       ano,
     });
   } catch (err) { res.status(500).json({ erro: err.message }); }
@@ -101,13 +108,21 @@ router.get('/:phone/ano', auth, async (req, res) => {
     const { ehTransferencia } = require('../services/resumoTransacoes');
     const gastos = (r.data || []).filter((g) => !ehTransferencia(g));
 
-    const { data: limites } = await supabase.from('category_limits')
+    // Pega também o que foi criado antes deste ano e continua valendo.
+    const piso = `${ano}-01` < INICIO_HERANCA ? ano : INICIO_HERANCA;
+    const { data: limites, error: erroLimites } = await supabase.from('category_limits')
       .select('*').eq('grupo_id', grupoId)
-      .or(`mes_referencia.eq.${ano},mes_referencia.like.${ano}-%`);
+      .gte('mes_referencia', piso).lte('mes_referencia', `${ano}-12`);
+    if (erroLimites) throw erroLimites;
 
-    const ativos = (limites || []).filter((l) => l.ativo !== false && l.limite_mensal);
-    const doAno  = ativos.filter((l) => ehChaveAnual(l.mes_referencia));
-    const doMes  = ativos.filter((l) => !ehChaveAnual(l.mes_referencia));
+    const vale  = (l) => l.ativo !== false && !ehRemovido(l);
+    const doAno = (limites || []).filter((l) => l.mes_referencia === ano && vale(l));
+    // Herança só até o mês corrente: mês futuro mostra o que foi gravado nele.
+    const hoje  = mesSP();
+    const doMes = meses.flatMap((m) => (m <= hoje
+      ? limitesDoMes(limites, m)
+      : (limites || []).filter((l) => l.mes_referencia === m)).filter(vale));
+    const ativos = [...doAno, ...doMes];
 
     // ⚠️ A DATA É FATIADA, não passada por `new Date()`. `transacoes.data` é
     // timestamptz e guarda duas semânticas (data pura em meia-noite UTC ×
@@ -187,26 +202,10 @@ router.post('/categoria', auth, exigirPermissao('admin', 'escrita'), async (req,
   try {
     const { categoria, limite_mensal, percentual_alerta, ativo, mes_referencia, periodo } = req.body;
     const grupoId = await getGrupoId(req);
-    const ref = chaveDoPeriodo(periodo, mes_referencia);
-
-    const payload = {
-      grupo_id: grupoId, categoria, limite_mensal,
-      percentual_alerta: percentual_alerta || 80,
-      mes_referencia: ref,
-    };
-    if (typeof ativo === 'boolean') payload.ativo = ativo;
-
-    // ⚠️ `periodo` vai num upsert TOLERANTE: com a migration 171 pendente a
-    // coluna não existe e o insert falharia. O teto anual funciona sem ela (a
-    // chave é o `mes_referencia`); a coluna é pra tela não precisar deduzir o
-    // período pelo tamanho do texto.
-    let r = await supabase.from('category_limits')
-      .upsert({ ...payload, periodo: periodo === 'anual' ? 'anual' : 'mensal' },
-        { onConflict: 'grupo_id,categoria,mes_referencia' }).select().single();
-    if (r.error) {
-      r = await supabase.from('category_limits')
-        .upsert(payload, { onConflict: 'grupo_id,categoria,mes_referencia' }).select().single();
-    }
+    const r = await gravarLimite({
+      grupoId, categoria, valor: limite_mensal, percentual: percentual_alerta,
+      ativo, periodo, ref: mes_referencia,
+    });
     if (r.error) return res.status(500).json({ erro: r.error.message });
     res.json(r.data);
   } catch (err) { res.status(500).json({ erro: err.message }); }
@@ -214,8 +213,8 @@ router.post('/categoria', auth, exigirPermissao('admin', 'escrita'), async (req,
 
 router.delete('/:id', auth, async (req, res) => {
   try {
-    await supabase.from('category_limits').delete()
-      .eq('id', req.params.id).eq('grupo_id', req.authUser?.grupoAtivo || '__nenhum__');
+    const r = await removerLimite(await getGrupoId(req), req.params.id);
+    if (r.error) return res.status(500).json({ erro: r.error.message });
     res.json({ ok: true });
   } catch (err) { res.status(500).json({ erro: err.message }); }
 });
