@@ -556,6 +556,11 @@ router.post('/', auth, exigirPermissao('admin', 'escrita'), async (req, res) => 
   try {
     const { phone, tipo, categoria, valor, observacao, carteira_nome, data, pago, recorrente,
       transferencia } = req.body;
+    // "Nos próximos meses" do Nova transação (chamado de 03/12/2026): quem
+    // escolhe a conta na hora de pagar quer "Deixar a pagar" (nao_lancar).
+    // Valor fora da lista vira undefined e cai no padrão da carteira.
+    const modoFixa = ['lancar', 'nao_lancar'].includes(req.body?.modo_lancamento)
+      ? req.body.modo_lancamento : undefined;
     const grupoId = req.grupoId;
     const userId  = req.userId;
 
@@ -603,7 +608,7 @@ router.post('/', auth, exigirPermissao('admin', 'escrita'), async (req, res) => 
       const rec = await criarRecorrencia({
         grupoId, criadoPor: userId, tipo, categoria, valor,
         dia_vencimento: diaVenc, descricao: observacao, carteira: contaFinal,
-        valor_variavel: false,
+        valor_variavel: false, modo_lancamento: modoFixa,
       });
       return res.json({ ok: true, somente_recorrencia: true, recorrencia: rec });
     }
@@ -682,11 +687,24 @@ router.post('/', auth, exigirPermissao('admin', 'escrita'), async (req, res) => 
     if (recorrente) {
       try {
         const { criarRecorrencia } = require('../services/recorrencias');
-        await criarRecorrencia({
+        const rec = await criarRecorrencia({
           grupoId, criadoPor: userId, tipo, categoria, valor,
           dia_vencimento: diaVenc, descricao: observacao, carteira: contaFinal,
-          valor_variavel: false,
+          valor_variavel: false, modo_lancamento: modoFixa,
         });
+        // ⚠️ ESTE LANÇAMENTO É O DESTE MÊS DA CONTA FIXA: amarra (migration
+        // 165). Sem o vínculo, a ocorrência do mês aparecia "atrasada" em
+        // Previstos numa conta que a pessoa acabou de pagar, e o "Paguei" dela
+        // criaria um segundo lançamento (chamado de 03/12/2026). Também tira o
+        // cron da dependência do dedup por categoria + valor.
+        // Só no MÊS CORRENTE: a conta nasce hoje, mês anterior não tem ocorrência.
+        const competencia = (dataStr || hojeSP).slice(0, 7);
+        if (rec?.id && competencia === hojeSP.slice(0, 7)) {
+          const { error: eVinc } = await supabase.from('transacoes')
+            .update({ recorrencia_id: rec.id, competencia }).eq('id', tx.id).is('recorrencia_id', null);
+          if (eVinc) console.warn('[transacoes] vínculo com a conta fixa falhou:', eVinc.message);
+          else Object.assign(tx, { recorrencia_id: rec.id, competencia });
+        }
       } catch (e) { console.error('[transacoes] recorrência do modal falhou:', e.message); }
     }
 
