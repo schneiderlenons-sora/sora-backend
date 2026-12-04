@@ -176,7 +176,16 @@ router.get('/diag-polp', async (req, res) => {
   saida.instituicoes = await medir(async () => {
     const j = await celcoin.api('/institutions');
     const lista = Array.isArray(j && j.data) ? j.data : [];
-    return { primeira_pagina: lista.length, operacionais: lista.filter((x) => x.status === 'OPERATIONAL').length };
+    // `fora_do_ar`: QUAIS não aceitam conexão nova agora. A doc de
+    // consents/create exige `status OPERATIONAL`; fora disso a Celcoin recusa
+    // com o motivo na mensagem ("O banco recusou a conexão: …"). Só a contagem
+    // não respondia "o Itaú já aceita conexão nova?" (chamado de 03/12/2026).
+    return {
+      primeira_pagina: lista.length,
+      operacionais: lista.filter((x) => x.status === 'OPERATIONAL').length,
+      fora_do_ar: lista.filter((x) => x.status !== 'OPERATIONAL')
+        .map((x) => `${x.name || x.id} (${x.type || '?'}): ${x.status}`),
+    };
   });
   let consents = [];
   saida.consentimentos = await medir(async () => {
