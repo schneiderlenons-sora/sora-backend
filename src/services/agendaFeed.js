@@ -405,24 +405,44 @@ async function montarFeed(grupoId, deStr, ateStr, opts = {}) {
   //    matinal NÃO (senão listaria cada gasto do dia). Finanças = por grupo.
   fontes.push(async () => { const eventos = []; if (incluirTransacoes) {
     try {
-      const { data } = await supabase.from('transacoes')
-        .select('id, tipo, categoria, valor, data, observacao')
-        .eq('grupo_id', grupoId)
-        .gte('data', deStr).lte('data', ateStr + 'T23:59:59.999')
-        .order('data', { ascending: false })
-        .limit(1000);
+      // ⚠️ MESMA REGRA DO RESUMO (resumoTransacoes.ehTransferencia). Chamado de
+      // 01/12/2026 (Renato): "comprei 100 no crédito, paguei a fatura, e a
+      // agenda mostra débito de 200". O dia somava a COMPRA no cartão E o
+      // PAGAMENTO da fatura, que é transferência (a compra já foi contada).
+      // Transações e Relatórios mostravam o certo. A linha continua na lista
+      // (ele lançou, precisa ver), marcada `neutra`, e a tela não a soma.
+      // ⚠️ Arquivada sai de TODA visão normal (services/arquivadas.js), e a
+      // agenda é uma delas.
+      const { ehTransferencia } = require('./resumoTransacoes');
+      const montar = async (cols) => {
+        const q = supabase.from('transacoes')
+          .select(cols)
+          .eq('grupo_id', grupoId)
+          .gte('data', deStr).lte('data', ateStr + 'T23:59:59.999')
+          .order('data', { ascending: false })
+          .limit(1000);
+        return require('./arquivadas').filtrar(q, {});
+      };
+      let { data, error } = await montar('id, tipo, categoria, valor, data, observacao, transferencia, ignorar_em');
+      // Rede da migration 146: sem `ignorar_em` o SELECT inteiro falharia e o
+      // card de movimentações sumiria. Sem ela, só a flag e a categoria decidem.
+      if (error && /ignorar_em/i.test(error.message || '')) {
+        ({ data, error } = await montar('id, tipo, categoria, valor, data, observacao, transferencia'));
+      }
+      if (error) console.warn('[agendaFeed] transações:', error.message);
       for (const t of data || []) {
         const gasto = t.tipo === 'Gasto';
+        const neutra = ehTransferencia(t);
         const dia = String(t.data).slice(0, 10); // agrupa por dia (YYYY-MM-DD)
         const desc = String(t.observacao || t.categoria || '').replace(/\p{Emoji}/gu, '').trim();
         eventos.push({
           id: `tx-${t.id}`, source: 'transacao', tipo: gasto ? 'gasto' : 'receita',
           titulo: desc || (gasto ? 'Gasto' : 'Receita'), categoria: t.categoria || null,
-          data: dia, hora: null, cor: gasto ? '#dc2626' : '#16a34a',
-          valor: t.valor || 0, deeplink: '/transacoes', editavel: false,
+          data: dia, hora: null, cor: neutra ? '#64748b' : gasto ? '#dc2626' : '#16a34a',
+          valor: t.valor || 0, neutra, deeplink: '/transacoes', editavel: false,
         });
       }
-    } catch {}
+    } catch (e) { console.warn('[agendaFeed] transações:', e.message); }
   } return eventos; });
 
   // 9. Aniversários e datas comemorativas (migration 205) — TODO ANO, pessoais.
