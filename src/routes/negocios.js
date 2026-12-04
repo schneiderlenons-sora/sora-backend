@@ -174,6 +174,23 @@ router.delete('/empresas/:id', auth, async (req, res) => {
       return res.status(404).json({ erro: 'Empresa não encontrada.' });
     }
 
+    // ⚠️ SOLTA AS CONTAS DO BANCO ANTES, igual ao DELETE /contas/:id. Conta da
+    // empresa ligada ao Open Finance tira a carteira e as transações dela do
+    // pessoal ("só da empresa"). Arquivar com o vínculo vivo faria esse
+    // dinheiro sumir DOS DOIS lados: do pessoal e do Negócios, que deixa de
+    // mostrar a empresa. Falhou aqui → não arquiva (nada pela metade).
+    // A tela só ganhou o botão em 04/12/2026 (chamado do Sebastião: "não tem
+    // nenhuma ferramenta pra apagar"); antes esta rota não tinha quem chamasse.
+    const { data: ligadas, error: eLig } = await supabase.from('contas_negocio')
+      .select('id').eq('empresa_id', req.params.id).not('wallet_id', 'is', null);
+    if (eLig) throw eLig;
+    for (const c of ligadas || []) {
+      await aplicarForaDoPessoal(c.id, false);
+      const { error: eSolta } = await supabase.from('contas_negocio')
+        .update({ wallet_id: null }).eq('id', c.id);
+      if (eSolta) throw eSolta;
+    }
+
     const { error } = await supabase.from('empresas')
       .update({ ativa: false })
       .eq('id', req.params.id);
