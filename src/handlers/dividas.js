@@ -8,7 +8,14 @@ const { categoriaDoPagamento, lerCategoriaDivida } = require('../services/catego
 
 // Dinheiro na moeda do GRUPO (Fase 3) — o `fmt` nasce dentro do handler.
 const { formatadorDoGrupo } = require('../services/moeda');
-const cap = s => s ? s.charAt(0).toUpperCase() + s.slice(1) : s;
+// Parcelamento manual pago a mais/a menos: o saldo conta o VALOR pago (a mesma
+// regra do painel). Dívida do Open Finance fica de fora — ver saldoDivida.js.
+const { usaValorPago, ajustePorDivida, saldoDaDivida, proximaParcela } = require('../services/saldoDivida');
+const ajusteDe = async (d) => {
+  if (!usaValorPago(d)) return 0;
+  try { return (await ajustePorDivida([d]))[d.id] || 0; } catch { return 0; }
+};
+const cap =s => s ? s.charAt(0).toUpperCase() + s.slice(1) : s;
 
 const TIPO_LABEL = {
   emprestimo:      'Empréstimo',
@@ -44,7 +51,7 @@ async function encontrarDivida(grupoId, termo) {
     // na coluna (até ~130 KB por linha) — a resposta aqui é só texto no
     // WhatsApp, então baixar a imagem do banco pra Render é puro desperdício
     // de egress, em TODA mensagem que cita uma dívida pelo nome.
-    .select('id, titulo, credor, valor_parcela, parcelas_pagas, parcelas_total, status')
+    .select('id, titulo, credor, tipo, of_id, saldo_devedor, valor_total, valor_parcela, parcelas_pagas, parcelas_total, status')
     .eq('grupo_id', grupoId)
     .in('status', ['ativa', 'em_atraso'])
     .or(`titulo.ilike.%${t}%,credor.ilike.%${t}%`);
@@ -134,7 +141,7 @@ module.exports = async function handleDividas(data, ctx) {
       // ⚠️ Mesmo motivo de `encontrarDivida`: a lista é só texto, e
       // `imagem_url` chegaria a ~1,5 MB por chamada nos grupos que têm foto
       // cadastrada em várias dívidas.
-      .select('titulo, credor, valor_parcela, valor_total, parcelas_total, parcelas_pagas, dia_vencimento, lembretes_ativos')
+      .select('id, titulo, credor, tipo, of_id, saldo_devedor, valor_parcela, valor_total, parcelas_total, parcelas_pagas, dia_vencimento, lembretes_ativos')
       // ⚠️ O FILTRO DE GRUPO. Ele sumiu no commit c97c271 (06/09/2026), que só
       // queria trocar o `select('*')` por colunas estreitas e levou o
       // `.eq('grupo_id')` junto: o "minhas dívidas" passou a listar as dívidas
@@ -150,9 +157,13 @@ module.exports = async function handleDividas(data, ctx) {
     }
 
     let totalDevido = 0;
+    let ajustes = {};
+    try { ajustes = await ajustePorDivida(dividas); } catch { /* conta de sempre */ }
     const linhas = dividas.map(d => {
       const restantes = Math.max(0, (d.parcelas_total || 0) - (d.parcelas_pagas || 0));
-      const saldo = restantes * (d.valor_parcela || 0) || d.valor_total;
+      const saldo = ajustes[d.id] && usaValorPago(d)
+        ? saldoDaDivida(d, ajustes[d.id])
+        : restantes * (d.valor_parcela || 0) || d.valor_total;
       totalDevido += saldo;
       const sino = d.lembretes_ativos ? '🔔' : '🔕';
       const venc = d.dia_vencimento ? ` · dia ${d.dia_vencimento}` : '';
@@ -185,7 +196,9 @@ module.exports = async function handleDividas(data, ctx) {
     }
 
     const divida = matches[0];
-    const v = parseFloat(valor) || divida.valor_parcela;
+    // Sem valor: a próxima parcela — num parcelamento pago a mais, o que sobrou.
+    const ajusteAntes = await ajusteDe(divida);
+    const v = parseFloat(valor) || proximaParcela(divida, ajusteAntes);
     if (!v || v <= 0) {
       await enviarTexto(phone, `❌ Informe o valor. Ex: "pagar divida ${divida.titulo} 250"`);
       return;
@@ -194,7 +207,14 @@ module.exports = async function handleDividas(data, ctx) {
     const tipoPg = tipo || 'parcela';
     const novasPagas = (divida.parcelas_pagas || 0) + (tipoPg === 'juros_atraso' ? 0 : 1);
     const total = divida.parcelas_total || 0;
-    const quitada = total > 0 && novasPagas >= total;
+    // Parcelamento manual: pagou o total antes de a contagem fechar → quitada.
+    // (O ajuste novo = o de antes + o que este pagamento difere da parcela.)
+    const ajusteDepois = usaValorPago(divida) && tipoPg !== 'juros_atraso'
+      ? ajusteAntes + (v - (Number(divida.valor_parcela) || 0)) : ajusteAntes;
+    const depois = { ...divida, parcelas_pagas: novasPagas };
+    const quitouPeloValor = usaValorPago(divida) && novasPagas < total && !!ajusteDepois
+      && saldoDaDivida(depois, ajusteDepois) <= 0.009;
+    const quitada = (total > 0 && novasPagas >= total) || quitouPeloValor;
 
     await supabase.from('divida_pagamentos').insert({
       divida_id:      divida.id,
@@ -220,7 +240,9 @@ module.exports = async function handleDividas(data, ctx) {
       );
     } else {
       const restantes = total > 0 ? total - novasPagas : null;
-      const saldo = restantes != null ? restantes * (divida.valor_parcela || 0) : null;
+      const saldo = restantes == null ? null
+        : (ajusteDepois && usaValorPago(divida)) ? saldoDaDivida(depois, ajusteDepois)
+          : restantes * (divida.valor_parcela || 0);
       const partes = [
         `✅ *Pagamento registrado*`,
         ``,
@@ -251,7 +273,9 @@ module.exports = async function handleDividas(data, ctx) {
     }
     const divida = matches[0];
     const restantes = Math.max(0, (divida.parcelas_total || 0) - (divida.parcelas_pagas || 0));
-    const valorQuitacao = parseFloat(data.valor) || (restantes * (divida.valor_parcela || 0));
+    const ajusteQ = restantes > 0 ? await ajusteDe(divida) : 0;
+    const valorQuitacao = parseFloat(data.valor)
+      || (ajusteQ ? saldoDaDivida(divida, ajusteQ) : (restantes * (divida.valor_parcela || 0)));
 
     await supabase.from('divida_pagamentos').insert({
       divida_id:      divida.id,

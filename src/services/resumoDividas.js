@@ -17,6 +17,7 @@
 // Pura (sem banco) — travada em `eval:resumo-dividas`.
 // =============================================================================
 const { proximoVencimento, emAtraso, hojeSP } = require('./vencimentoDivida');
+const { usaValorPago, saldoDaDivida } = require('./saldoDivida');
 
 const MAX_LISTADAS = 6;
 const cent = (v) => Math.round((Number(v) || 0) * 100) / 100;
@@ -24,6 +25,9 @@ const ddmm = (iso) => `${iso.slice(8, 10)}/${iso.slice(5, 7)}`;
 
 /** Quanto falta pagar — MESMA conta do "minhas dívidas". */
 function saldoDevedor(d) {
+  // Parcelamento manual pago a mais/a menos (services/saldoDivida.js). Só com
+  // o ajuste anexado por `lerDividas`; sem ele, a conta de sempre.
+  if (Number(d.ajuste_pagamentos) && usaValorPago(d)) return cent(saldoDaDivida(d));
   const restantes = Math.max(0, (Number(d.parcelas_total) || 0) - (Number(d.parcelas_pagas) || 0));
   return cent(restantes * (Number(d.valor_parcela) || 0) || Number(d.valor_total) || 0);
 }
@@ -74,7 +78,7 @@ function blocoDividas(dividas, fmt, hoje = hojeSP()) {
 async function lerDividas(grupoId) {
   const supabase = require('../db/supabase');
   const { ultimoPagamentoPorDivida } = require('./vencimentoDivida');
-  const COLS = 'id, titulo, valor_parcela, valor_total, parcelas_total, parcelas_pagas, dia_vencimento, status, data_inicio';
+  const COLS = 'id, titulo, tipo, of_id, saldo_devedor, valor_parcela, valor_total, parcelas_total, parcelas_pagas, dia_vencimento, status, data_inicio';
   let r = await supabase.from('dividas').select(`${COLS}, proximo_vencimento`)
     .eq('grupo_id', grupoId).in('status', ['ativa', 'em_atraso']);
   // `proximo_vencimento` é da migration 154 — sem ela, lê sem a coluna.
@@ -82,7 +86,9 @@ async function lerDividas(grupoId) {
   const lista = r.data || [];
   if (!lista.length) return [];
   const ultimo = await ultimoPagamentoPorDivida(lista.map((d) => d.id));
-  return lista.map((d) => ({ ...d, ultimo_pagamento: ultimo[d.id] || null }));
+  let ajuste = {};
+  try { ajuste = await require('./saldoDivida').ajustePorDivida(lista); } catch { /* conta de sempre */ }
+  return lista.map((d) => ({ ...d, ultimo_pagamento: ultimo[d.id] || null, ajuste_pagamentos: ajuste[d.id] || 0 }));
 }
 
 module.exports = { blocoDividas, lerDividas, saldoDevedor };

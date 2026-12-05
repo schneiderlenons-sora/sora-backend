@@ -10,6 +10,9 @@ const { sugestoesBaixa, ehDebitoDeEmprestimo } = require('../services/baixaDivid
 // Categoria da dívida (migration 198): em que categoria o pagamento é lançado.
 const { categoriaDoPagamento, resolverCategoriaDivida, faltaColunaCategoria } = require('../services/categoriaDivida');
 const { diaSP } = require('../services/consultaParcela');
+// Parcelamento manual: o saldo conta o VALOR pago, não só quantas parcelas
+// (relato da Tatiane, dez/2026). Nunca vale pra dívida do Open Finance.
+const { anexarAjuste, ajustePorDivida, usaValorPago, saldoDaDivida, proximaParcela } = require('../services/saldoDivida');
 
 const norm = p => p?.replace(/\D/g, '');
 
@@ -38,6 +41,9 @@ router.get('/:phone', auth, async (req, res) => {
     // Vai junto na resposta pro card do painel usar a mesma regra.
     const ultimoPg = await ultimoPagamentoPorDivida((dividas || []).map(d => d.id));
     for (const d of dividas || []) d.ultimo_pagamento = ultimoPg[d.id] || null;
+    // Quanto foi pago a mais/a menos que a parcela (só parcelamento manual;
+    // as outras ficam com 0). Falhar aqui não derruba a lista.
+    try { await anexarAjuste(dividas || []); } catch (e) { console.warn('[dividas] ajuste:', e.message); }
 
     // Resumo agregado
     const ativas = (dividas || []).filter(d => d.status === 'ativa' || d.status === 'em_atraso');
@@ -45,12 +51,8 @@ router.get('/:phone', auth, async (req, res) => {
     // conta local só entra quando ele não existe — dívida manual —, porque
     // ela soma juros futuros e depende de `parcelas_pagas`, que vem furada
     // do emissor.
-    const total_devido = ativas.reduce((s, d) => {
-      if (d.saldo_devedor != null) return s + Number(d.saldo_devedor);
-      const restantes = Math.max(0, (d.parcelas_total || 0) - (d.parcelas_pagas || 0));
-      const saldo = restantes * (d.valor_parcela || 0);
-      return s + (saldo || d.valor_total || 0);
-    }, 0);
+    // (services/saldoDivida.js — sem ajuste é exatamente a conta de antes.)
+    const total_devido = ativas.reduce((s, d) => s + saldoDaDivida(d), 0);
 
     const total_quitado = (dividas || []).filter(d => d.status === 'quitada').length;
 
@@ -62,12 +64,12 @@ router.get('/:phone', auth, async (req, res) => {
       const v = proximoVencimento(d, hojeStr);
       if (!v) return;
       if (!proxima || v.dias < proxima.dias) {
-        proxima = { divida_id: d.id, titulo: d.titulo, valor: d.valor_parcela, data: v.data, dias: v.dias };
+        proxima = { divida_id: d.id, titulo: d.titulo, valor: proximaParcela(d), data: v.data, dias: v.dias };
       }
     });
 
-    // Parcelas do mês
-    const parcelas_mes_valor = ativas.reduce((s, d) => s + (d.valor_parcela || 0), 0);
+    // Parcelas do mês (a última de um parcelamento pago a mais é o que sobrou)
+    const parcelas_mes_valor = ativas.reduce((s, d) => s + proximaParcela(d), 0);
 
     res.json({
       dividas: dividas || [],
@@ -148,6 +150,75 @@ router.get('/conciliacao/:phone', auth, async (req, res) => {
       }));
 
     res.json({ sugestoes, debitos });
+  } catch (err) { res.status(500).json({ erro: err.message }); }
+});
+
+// ─────────────────────────────────────────────────────────────────
+// GET /api/dividas/debitos/:phone?q=texto&valor=200&divida=<id> — QUALQUER
+// débito de conta dos últimos 120 dias, pra ligar à mão no "Pagar parcela".
+//
+// Relato (Tatiane, dez/2026): pagou o parcelamento com um Pix que veio do
+// Itaú pelo Open Finance ("Óculos grau", categoria Vestuário). A lista do
+// /conciliacao só traz débitos com CARA de empréstimo (baixaDivida.js) — com
+// razão, é ela que alimenta as sugestões —, então o Pix nunca aparecia e não
+// havia como ligar. Esta busca é separada de propósito: só roda quando a
+// pessoa abre "Procurar outro lançamento" (não pesa no carregar da página) e
+// não mexe na régua das sugestões nem nos empréstimos do Open Finance.
+// Só LÊ. Quem grava é o POST /:id/pagar com `transacao_id`, que reconfere.
+// ─────────────────────────────────────────────────────────────────
+router.get('/debitos/:phone', auth, async (req, res) => {
+  try {
+    const user = await getUser(req);
+    if (!user?.grupo_ativo) return res.status(404).json({ erro: 'Usuário não encontrado.' });
+    const g = user.grupo_ativo;
+    const semAcento = (s) => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
+    const q = semAcento(String(req.query.q || '').trim().slice(0, 60));
+    const alvo = parseFloat(req.query.valor) || 0;
+    const d0 = new Date(`${hojeSP()}T12:00:00Z`);
+    d0.setUTCDate(d0.getUTCDate() - 120);
+    const desde = d0.toISOString().slice(0, 10);
+
+    let consulta = supabase.from('transacoes')
+      .select('id, data, valor, tipo, categoria, observacao, carteira_nome, pago, transferencia')
+      .eq('grupo_id', g).eq('tipo', 'Gasto').gte('data', desde)
+      .order('data', { ascending: false }).limit(600);
+    try { consulta = await require('../services/arquivadas').filtrar(consulta, {}); } catch { /* 131 pendente */ }
+    const [{ data: txs, error: eT }, { data: wallets }] = await Promise.all([
+      consulta,
+      supabase.from('wallets').select('nome, tipo').eq('grupo_id', g),
+    ]);
+    if (eT) return res.status(500).json({ erro: eT.message });
+
+    const carteirasCredito = new Set((wallets || [])
+      .filter((w) => /cr[eé]dito/i.test(w.tipo || '')).map((w) => String(w.nome || '').toLowerCase()));
+    const { ehTransferencia } = require('../services/resumoTransacoes');
+
+    // Débitos já usados nesta dívida somem (o /pagar recusaria com 409).
+    let usadosNaDivida = new Set();
+    if (req.query.divida) {
+      try {
+        const { data: pgs, error } = await supabase.from('divida_pagamentos')
+          .select('transacao_id').eq('divida_id', String(req.query.divida)).not('transacao_id', 'is', null);
+        if (!error) usadosNaDivida = new Set((pgs || []).map((p) => p.transacao_id));
+      } catch { /* 190 pendente */ }
+    }
+
+    let lista = (txs || []).filter((t) => t.pago !== false && !ehTransferencia(t)
+      && !carteirasCredito.has(String(t.carteira_nome || '').toLowerCase())
+      && !usadosNaDivida.has(t.id));
+    if (q) {
+      lista = lista.filter((t) => semAcento(`${t.observacao || ''} ${t.categoria || ''} ${t.carteira_nome || ''}`).includes(q)
+        || String(t.valor).replace('.', ',').startsWith(q.replace('.', ',')));
+    } else if (alvo > 0) {
+      // Sem texto: os de valor mais perto do que ela digitou primeiro.
+      lista = lista.slice().sort((a, b) => Math.abs(Number(a.valor) - alvo) - Math.abs(Number(b.valor) - alvo));
+    }
+    res.json({
+      debitos: lista.slice(0, q ? 20 : 8).map((t) => ({
+        id: t.id, data: diaSP(t.data), valor: Number(t.valor), descricao: t.observacao || null,
+        conta: t.carteira_nome || null, ligado_a: [], ligado_ids: [],
+      })),
+    });
   } catch (err) { res.status(500).json({ erro: err.message }); }
 });
 
@@ -488,7 +559,18 @@ router.post('/:id/pagar', auth, exigirPermissao('admin', 'escrita'), async (req,
     // Agora o badge passa a sair da MESMA fonte canônica que a linha:
     // `quitadaNoCiclo` = o pagamento cobriu a parcela do ciclo corrente.
     let novoStatus = divida.status;
-    if (totalParcelas > 0 && novasPagas >= totalParcelas) {
+    // Parcelamento manual pago a mais: quando o que foi pago cobre o total, a
+    // dívida está quitada mesmo antes de a CONTAGEM fechar (ex.: 2× de 193,50
+    // e a pessoa pagou 387 de uma vez). Só fora do Open Finance.
+    let quitouPeloValor = false;
+    if (!doBanco && usaValorPago(divida) && novasPagas < totalParcelas) {
+      try {
+        const alvo = { ...divida, parcelas_pagas: novasPagas };
+        const aj = (await ajustePorDivida([alvo]))[divida.id] || 0;
+        quitouPeloValor = !!aj && saldoDaDivida(alvo, aj) <= 0.009;
+      } catch (e) { console.warn('[dividas/pagar] saldo:', e.message); }
+    }
+    if ((totalParcelas > 0 && novasPagas >= totalParcelas) || quitouPeloValor) {
       novoStatus = 'quitada';
     } else if (divida.status === 'em_atraso') {
       try {
@@ -547,7 +629,12 @@ router.post('/:id/quitar', auth, exigirPermissao('admin', 'escrita'), async (req
     if (!divida) return res.status(404).json({ erro: 'Dívida não encontrada.' });
 
     const restantes = Math.max(0, (divida.parcelas_total || 0) - (divida.parcelas_pagas || 0));
-    const valorQuitacao = parseFloat(valor) || (restantes * (divida.valor_parcela || 0));
+    let saldoLocal = restantes * (divida.valor_parcela || 0);
+    // Parcelamento manual: o que foi pago a mais/a menos entra (saldoDivida.js).
+    if (restantes > 0 && usaValorPago(divida)) {
+      try { saldoLocal = saldoDaDivida(divida, (await ajustePorDivida([divida]))[divida.id] || 0); } catch { /* conta antiga */ }
+    }
+    const valorQuitacao = parseFloat(valor) || saldoLocal;
 
     await supabase.from('divida_pagamentos').insert({
       divida_id:      req.params.id,
