@@ -2583,6 +2583,21 @@ cron.schedule('7,22,37,52 * * * *', async () => {
 });
 console.log('   • A cada 15 min — conta fixa dividida com outra pessoa');
 
+// ─────────────────────────────────────────────────────────────────
+// JOB 1X — A cada minuto: GOOGLE AGENDA (migration 214), Sora → Google.
+// Só quem conectou e teve mudança na agenda (gatilhos do banco). Sem as
+// variáveis do Google ou sem a 214, não faz nada. Ver services/googleAgenda.js.
+// ─────────────────────────────────────────────────────────────────
+cron.schedule('* * * * *', async () => {
+  try {
+    const r = await require('../services/googleAgenda').sincronizarPendentes();
+    if (r.operacoes || r.falhas) console.log('📆 Google Agenda:', JSON.stringify(r));
+  } catch (e) {
+    console.log('📆 Google Agenda falhou:', e.message);
+  }
+}, { noOverlap: true });
+console.log('   • A cada minuto — Google Agenda de quem conectou');
+
 // A linha que diz, no log do Render, se ESTE servidor manda lembrete. Na troca
 // de região é por ela (e pelo `crons` do /health) que se confere qual dos dois
 // está com os crons — nunca os dois.

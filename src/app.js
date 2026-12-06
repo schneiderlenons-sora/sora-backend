@@ -110,6 +110,7 @@ app.use('/api/divisoes',     require('./routes/divisoes'));
 app.use('/api/recorrencias', require('./routes/recorrencias'));
 app.use('/api/widget',       require('./routes/widget'));
 app.use('/api/grow',         require('./routes/grow'));
+app.use('/api/google-agenda', require('./routes/googleAgenda'));
 app.use('/api/dados',        require('./routes/dados'));
 app.use('/api/wrapped',      require('./routes/wrapped'));
 app.use('/api/saude',        require('./routes/saude'));
