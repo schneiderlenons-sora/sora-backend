@@ -39,7 +39,7 @@ const eq = (a, b, m) => { if (a !== b) falhas.push(`${m} (esperado ${JSON.string
  * @param rodadas      quantas vezes o job roda (mesma carga de módulo)
  * @param usuarioQueLanca  user_id cuja leitura de telefone LANÇA erro
  */
-function rodarCron({ usuario, compromissos, instanteUTC, envio = 'ok', reserva = true, rodadas = 1, usuarioQueLanca = null }) {
+function rodarCron({ sem213 = false, usuario, compromissos, instanteUTC, envio = 'ok', reserva = true, rodadas = 1, usuarioQueLanca = null }) {
   const enviados = [];
   const tentativas = [];
   const updates = [];
@@ -47,11 +47,13 @@ function rodarCron({ usuario, compromissos, instanteUTC, envio = 'ok', reserva =
 
   const fake = (nome) => {
     const q = {
-      _patch: null, _eqs: [], _sel: false,
+      _patch: null, _eqs: [], _sel: false, _rep: false, _comum: false, _ate: null, _nulo: null,
       select() { if (q._patch) q._sel = true; return q; },
       eq(col, val) { q._eqs.push([col, val]); return q; },
-      not() { return q; }, is() { return q; }, lt() { return q; }, gte() { return q; },
-      lte() { return q; }, in() { return q; }, order() { return q; }, limit() { return q; },
+      not(col) { if (col === 'intervalo_dias') q._rep = true; return q; },
+      is(col) { if (col === 'intervalo_dias') q._comum = true; else q._nulo = col; return q; },
+      lt() { return q; }, gte() { return q; },
+      lte(col, v) { if (col === 'lembrete_proximo') q._ate = v; return q; }, in() { return q; }, order() { return q; }, limit() { return q; },
       maybeSingle: () => {
         const id = (q._eqs.find(([c]) => c === 'id') || [])[1];
         if (nome === 'users' && usuarioQueLanca && id === usuarioQueLanca) return Promise.reject(new Error('falha de rede simulada'));
@@ -62,11 +64,23 @@ function rodarCron({ usuario, compromissos, instanteUTC, envio = 'ok', reserva =
         if (q._patch) {
           const condicional = q._eqs.some(([c, v]) => c === 'lembrete_enviado' && v === false);
           updates.push({ t: nome, patch: q._patch, condicional, id: (q._eqs.find(([c]) => c === 'id') || [])[1] });
+          // Compromisso que se repete: a marca é de verdade (a linha muda).
+          if ('lembrete_proximo' in q._patch) {
+            const alvo = compromissos.filter((r) => q._eqs.every(([c, v]) => r[c] === v) && (!q._nulo || r[q._nulo] == null));
+            if (!reserva) return Promise.resolve({ data: [], error: null }).then(res, rej);
+            alvo.forEach((r) => Object.assign(r, q._patch));
+            return Promise.resolve({ data: alvo.map((r) => ({ id: r.id })), error: null }).then(res, rej);
+          }
           // A reserva atômica é o UPDATE condicional com `.select()`.
           if (q._sel) return Promise.resolve({ data: reserva ? [{ id: 'x' }] : [], error: null }).then(res, rej);
           return Promise.resolve({ data: null, error: null }).then(res, rej);
         }
-        if (nome === 'compromissos') return Promise.resolve({ data: compromissos, error: null }).then(res, rej);
+        if (nome === 'compromissos' && q._rep) {
+          if (sem213) return Promise.resolve({ data: null, error: { message: 'column compromissos.intervalo_dias does not exist' } }).then(res, rej);
+          return Promise.resolve({ data: compromissos.filter((r) => r.intervalo_dias && r.lembrete_proximo && r.lembrete_proximo <= q._ate).map((r) => ({ ...r })), error: null }).then(res, rej);
+        }
+        if (nome === 'compromissos' && q._comum && sem213) return Promise.resolve({ data: null, error: { message: 'column does not exist' } }).then(res, rej);
+        if (nome === 'compromissos') return Promise.resolve({ data: q._comum ? compromissos.filter((r) => !r.intervalo_dias) : compromissos, error: null }).then(res, rej);
         return Promise.resolve({ data: [], error: null }).then(res, rej);
       },
     };
@@ -353,6 +367,64 @@ const textoDe = (m) => String(m.texto || '');
     const r = await rodarCron({ usuario: USUARIO_JUH, compromissos: [LUCIANO], instanteUTC: SP('20:00') });
     eq(r.enviados.length, 0, '§10 1h depois do início não manda');
     eq(r.updates.some((u) => u.patch?.lembrete_enviado === true && u.condicional), true, '§10 marca, condicionalmente');
+  }
+  console.log('  ok');
+
+  console.log('── 11. ⚠️ SE REPETE A CADA 14 DIAS (213): avisa 01, 15 e 29/12, uma vez cada ──');
+  {
+    const RENATO = () => ({
+      id: 'c-rep', grupo_id: 'g2', user_id: 'u-juh', titulo: 'Aplicação', hora: '10:00', local: null,
+      data: '2026-12-01', data_fim: '2026-12-30', intervalo_dias: 14, lembrete_proximo: '2026-12-01',
+      lembrete_antecedencia: 60, lembrete_ativo: true, lembrete_enviado: true, created_at: '2026-11-20T12:00:00Z',
+    });
+    // O mês inteiro, dia a dia, às 08:59, 09:00 e 09:01 (o aviso é às 09:00).
+    const linha = RENATO();
+    const saiu = [];
+    for (let d = 1; d <= 31; d++) for (const hm of ['11:59', '12:00', '12:01']) {
+      const dia = `2026-12-${String(d).padStart(2, '0')}`;
+      const r = await rodarCron({ usuario: USUARIO_JUH, compromissos: [linha], instanteUTC: `${dia}T${hm}:00Z` });
+      r.enviados.forEach((m) => saiu.push(`${dia} ${hm} ${textoDe(m).includes('hoje às 10:00')}`));
+    }
+    eq(saiu.join(' | '), '2026-12-01 12:00 true | 2026-12-15 12:00 true | 2026-12-29 12:00 true', '⚠️ §11 só nas 3 datas, no minuto certo, uma vez');
+    eq(linha.lembrete_proximo, null, '§11 acabou a série: nada mais a avisar');
+
+    // 1 dia antes
+    const vespera = { ...RENATO(), lembrete_antecedencia: 1440, lembrete_proximo: '2026-12-15' };
+    const v = await rodarCron({ usuario: USUARIO_JUH, compromissos: [vespera], instanteUTC: '2026-12-14T13:00:00Z' });
+    eq(v.enviados.length === 1 && textoDe(v.enviados[0]).includes('amanhã às 10:00'), true, '§11 "1 dia antes" sai na véspera');
+    eq(vespera.lembrete_proximo, '2026-12-29', '§11 e anda pra próxima');
+
+    // ficou pra trás (servidor parado / avisos desligados): não manda velho, anda
+    const atrasado = RENATO();
+    const a = await rodarCron({ usuario: USUARIO_JUH, compromissos: [atrasado], instanteUTC: '2026-12-20T12:00:00Z' });
+    eq(a.enviados.length, 0, '§11 nada velho sai');
+    eq(atrasado.lembrete_proximo, '2026-12-29', '§11 e pula direto pra 29/12');
+
+    // outra rodada reservou
+    const o = await rodarCron({ usuario: USUARIO_JUH, compromissos: [RENATO()], instanteUTC: '2026-12-01T12:00:00Z', reserva: false });
+    eq(o.enviados.length, 0, '⚠️ §11 quem não reservou não envia');
+
+    // Meta recusa: devolve a data; na 3ª desiste e segue pra próxima
+    const rec = RENATO();
+    await rodarCron({ usuario: USUARIO_JUH, compromissos: [rec], instanteUTC: '2026-12-01T12:00:00Z', envio: 'recusa' });
+    eq(rec.lembrete_proximo, '2026-12-01', '§11 recusa: a data volta');
+    const rec3 = RENATO();
+    await rodarCron({ usuario: USUARIO_JUH, compromissos: [rec3], instanteUTC: '2026-12-01T12:00:00Z', envio: 'recusa', rodadas: 3 });
+    eq(rec3.lembrete_proximo, '2026-12-15', '§11 3 recusas: desiste desta e mantém a próxima');
+    const ult = { ...RENATO(), lembrete_proximo: '2026-12-29' };
+    await rodarCron({ usuario: USUARIO_JUH, compromissos: [ult], instanteUTC: '2026-12-29T12:00:00Z', envio: 'recusa' });
+    eq(ult.lembrete_proximo, '2026-12-29', '§11 recusa na última data também volta');
+
+    // marca comum torta (false) não vira aviso em dobro
+    const torto = { ...RENATO(), lembrete_enviado: false };
+    const t = await rodarCron({ usuario: USUARIO_JUH, compromissos: [torto], instanteUTC: '2026-12-01T12:00:00Z', rodadas: 2 });
+    eq(t.enviados.length, 1, '⚠️ §11 nunca em dobro');
+
+    // junto de um comum, e sem a 213
+    const j = await rodarCron({ usuario: USUARIO_JUH, compromissos: [LUCIANO, { ...RENATO(), data: '2026-11-16', lembrete_proximo: '2026-11-16', hora: '19:00', lembrete_antecedencia: 10 }], instanteUTC: SP('18:50') });
+    eq(j.enviados.length, 2, '§11 comum e repetido no mesmo minuto: um de cada');
+    const s = await rodarCron({ usuario: USUARIO_JUH, compromissos: [LUCIANO], instanteUTC: SP('18:50'), sem213: true });
+    eq(s.enviados.length, 1, '⚠️ §11 sem a 213 o lembrete de sempre continua saindo');
   }
   console.log('  ok');
 

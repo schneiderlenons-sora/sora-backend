@@ -972,6 +972,10 @@ const CATS_COMP = ['pessoal', 'trabalho', 'familia', 'saude', 'financas', 'estud
 const periodoComp = require('../services/compromissoPeriodo');
 const faltaColunaFim = (e) => /data_fim/i.test(String((e && e.message) || ''));
 const MSG_FIM_NAO_LIBERADO = 'Evento de mais de um dia ainda está sendo liberado. Por enquanto, marque um dia só.';
+// Repetir a cada X dias (migration 213): as colunas novas só vão pro banco
+// quando o compromisso repete (ou repetia). Sem a 213, só a repetição dá 503.
+const faltaColunaRepete = (e) => /intervalo_dias|lembrete_proximo/i.test(String((e && e.message) || ''));
+const MSG_REPETE_NAO_LIBERADO = 'A repetição de compromisso ainda está sendo liberada. Tente de novo mais tarde.';
 
 router.get('/compromissos/:phone', auth, requireAgenda, async (req, res) => {
   try {
@@ -993,7 +997,7 @@ router.post('/compromissos', auth, requireAgenda, async (req, res) => {
     const { titulo, descricao, data, hora, local, categoria, cor, lembrete_ativo, lembrete_antecedencia } = req.body;
     if (!titulo?.trim()) return res.status(400).json({ erro: 'Titulo obrigatorio' });
     if (!data)           return res.status(400).json({ erro: 'Data obrigatoria' });
-    const per = periodoComp.validarPeriodo(data, req.body.data_fim);
+    const per = periodoComp.validarRepeticao(data, req.body.data_fim, req.body.intervalo_dias);
     if (!per.ok) return res.status(400).json({ erro: per.erro });
     const linha = {
       grupo_id: req.userRow.grupo_ativo, user_id: req.userRow.id, titulo: titulo.trim(),
@@ -1006,7 +1010,12 @@ router.post('/compromissos', auth, requireAgenda, async (req, res) => {
     // Só manda a coluna nova quando há fim: evento de um dia grava igual a antes
     // (e funciona mesmo sem a migration 204).
     if (per.dataFim) linha.data_fim = per.dataFim;
+    if (per.intervalo) {
+      linha.intervalo_dias = per.intervalo;
+      Object.assign(linha, periodoComp.marcasDoLembrete(linha));
+    }
     const { data: novo, error } = await supabase.from('compromissos').insert(linha).select().single();
+    if (error && per.intervalo && faltaColunaRepete(error)) return res.status(503).json({ erro: MSG_REPETE_NAO_LIBERADO });
     if (error && per.dataFim && faltaColunaFim(error)) return res.status(503).json({ erro: MSG_FIM_NAO_LIBERADO });
     if (error) return res.status(500).json({ erro: error.message });
 
@@ -1027,27 +1036,48 @@ router.put('/compromissos/:id', auth, requireAgenda, async (req, res) => {
 
     // Período (início/fim). Mudar só o início MANTÉM a duração; o fim é sempre
     // conferido contra o início que vai ficar valendo.
-    if ('data' in req.body || 'data_fim' in req.body) {
-      const { data: atual } = await supabase.from('compromissos').select('*')
-        .eq('id', req.params.id).eq('user_id', req.userRow.id).maybeSingle();
+    const mexePeriodo = 'data' in req.body || 'data_fim' in req.body || 'intervalo_dias' in req.body;
+    const mexeLembrete = 'hora' in req.body || 'lembrete_ativo' in req.body || 'lembrete_antecedencia' in req.body;
+    let atual = null;
+    if (mexePeriodo || mexeLembrete) {
+      ({ data: atual } = await supabase.from('compromissos').select('*')
+        .eq('id', req.params.id).eq('user_id', req.userRow.id).maybeSingle());
       if (!atual) return res.status(404).json({ erro: 'Compromisso nao encontrado' });
+    }
+    if (mexePeriodo) {
       const inicio = 'data' in req.body ? req.body.data : atual.data;
       const fim = 'data_fim' in req.body
         ? req.body.data_fim
         : ('data' in req.body ? periodoComp.fimAoMoverInicio(atual, inicio) : (atual.data_fim ?? null));
-      const per = periodoComp.validarPeriodo(inicio, fim);
+      // Tela antiga (sem o campo) que tira o "até" volta a um dia só, sem repetição.
+      const intervalo = 'intervalo_dias' in req.body ? req.body.intervalo_dias : (fim ? (atual.intervalo_dias ?? null) : null);
+      const per = periodoComp.validarRepeticao(inicio, fim, intervalo);
       if (!per.ok) return res.status(400).json({ erro: per.erro });
       if ('data_fim' in req.body || atual.data_fim) patch.data_fim = per.dataFim;
+      if (per.intervalo || atual.intervalo_dias) patch.intervalo_dias = per.intervalo;
     }
 
     // Mexeu em data/hora/lembrete → reabilita o disparo do aviso
     if ('data' in patch || 'hora' in patch || 'lembrete_ativo' in patch || 'lembrete_antecedencia' in patch) {
       patch.lembrete_enviado = false;
     }
+    // Compromisso que SE REPETE (ou deixou de repetir): as marcas são outras.
+    if (atual && (atual.intervalo_dias || patch.intervalo_dias)) {
+      const fica = { ...atual, ...patch };
+      if (!periodoComp.intervaloDe(fica)) patch.lembrete_proximo = null;
+      else {
+        // Salvar sem mudar data/hora/lembrete (só o título) não repete um aviso que já saiu.
+        const mudou = ['data', 'data_fim', 'intervalo_dias', 'hora', 'lembrete_ativo', 'lembrete_antecedencia']
+          .some((k) => (atual[k] ?? null) !== (fica[k] ?? null));
+        if (mudou) Object.assign(patch, periodoComp.marcasDoLembrete(fica));
+        else patch.lembrete_enviado = true;
+      }
+    }
     const gravar = () => supabase.from('compromissos')
       .update(patch).eq('id', req.params.id).eq('user_id', req.userRow.id)
       .select().single();
     let { data, error } = await gravar();
+    if (error && patch.intervalo_dias && faltaColunaRepete(error)) return res.status(503).json({ erro: MSG_REPETE_NAO_LIBERADO });
     // Sem a migration 204: "um dia só" grava como sempre; "até" não dá.
     if (error && 'data_fim' in patch && faltaColunaFim(error)) {
       if (patch.data_fim) return res.status(503).json({ erro: MSG_FIM_NAO_LIBERADO });

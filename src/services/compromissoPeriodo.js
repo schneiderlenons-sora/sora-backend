@@ -20,10 +20,22 @@
 // ⚠️ A BUSCA NÃO FILTRA POR `data_fim`. Quem busca pede `data` a partir de
 // `inicioDaBusca(de)` e filtra aqui. Filtro com a coluna nova quebraria a
 // consulta inteira (e a Agenda de todo mundo) antes de a migration 204 rodar.
+//
+// ─── REPETIR A CADA X DIAS (migration 213, pedido do Renato, dez/2026) ───────
+// `intervalo_dias` preenchido = o evento NÃO ocupa os dias seguidos: acontece em
+// `data`, `data`+X, `data`+2X… até `data_fim` (01/12 a 30/12 a cada 14 dias =
+// 01, 15 e 29/12). O lembrete sai antes de CADA data: `lembrete_proximo` é a
+// próxima que falta avisar, e `lembrete_enviado` fica sempre true — é assim que
+// a consulta de sempre do JOB 1J nunca pega um repetido (não avisa em dobro).
 // =============================================================================
 
 /** Um evento pode durar até isto (dias, contando o primeiro e o último). */
 const MAX_DIAS = 60;
+
+/** Repetição: de quantos em quantos dias, e até quando (1 ano, contando o 1º dia). */
+const MIN_INTERVALO = 2;
+const MAX_INTERVALO = 180;
+const MAX_DIAS_REPETICAO = 366;
 
 const RE_ISO = /^\d{4}-\d{2}-\d{2}$/;
 const iso10 = (v) => String(v == null ? '' : v).slice(0, 10);
@@ -61,11 +73,56 @@ function validarPeriodo(data, dataFim) {
   return { ok: true, dataFim: fim };
 }
 
-/** Último dia do evento (o próprio início quando é de um dia só). */
+/**
+ * O período MAIS a repetição. Sem intervalo é exatamente o `validarPeriodo`.
+ * Com intervalo: o fim é obrigatório, alcança ao menos a 2ª vez e vai até 1 ano.
+ * @returns {{ ok: true, dataFim: string|null, intervalo: number|null } | { ok: false, erro: string }}
+ */
+function validarRepeticao(data, dataFim, intervalo) {
+  if (intervalo == null || intervalo === '') {
+    const per = validarPeriodo(data, dataFim);
+    return per.ok ? { ...per, intervalo: null } : per;
+  }
+  const x = Number(intervalo);
+  if (!Number.isInteger(x) || x < MIN_INTERVALO || x > MAX_INTERVALO) {
+    return { ok: false, erro: `Escolha um intervalo de ${MIN_INTERVALO} a ${MAX_INTERVALO} dias.` };
+  }
+  const ini = iso10(data);
+  if (!dataValida(ini)) return { ok: false, erro: 'Escolha a data.' };
+  if (dataFim == null || dataFim === '') return { ok: false, erro: 'Escolha até quando repete.' };
+  const fim = iso10(dataFim);
+  if (!dataValida(fim)) return { ok: false, erro: 'A data de fim não é válida.' };
+  const n = diasEntre(ini, fim);
+  if (n < x) return { ok: false, erro: `Com ${x} dias de intervalo, a repetição precisa ir pelo menos até ${diaMes(somarDias(ini, x))}.` };
+  if (n + 1 > MAX_DIAS_REPETICAO) return { ok: false, erro: 'A repetição pode ir até 1 ano depois do início.' };
+  return { ok: true, dataFim: fim, intervalo: x };
+}
+
+const diaMes = (s) => `${s.slice(8, 10)}/${s.slice(5, 7)}`;
+
+/** De quantos em quantos dias repete; 0 = não repete (dado torto também é 0). */
+function intervaloDe(c) {
+  const x = Number(c && c.intervalo_dias);
+  return c && c.data_fim && Number.isInteger(x) && x >= MIN_INTERVALO ? x : 0;
+}
+
+/** Último dia do evento (o próprio início quando é de um dia só; a última VEZ quando repete). */
 function ultimoDia(c) {
   const ini = iso10(c && c.data);
   const fim = c && c.data_fim ? iso10(c.data_fim) : '';
-  return dataValida(fim) && fim > ini ? fim : ini;
+  if (!dataValida(fim) || fim <= ini) return ini;
+  const x = intervaloDe(c);
+  return x ? somarDias(ini, Math.floor(diasEntre(ini, fim) / x) * x) : fim;
+}
+
+/** A primeira data da repetição em `aPartirDe` ou depois; null se já acabou (ou não repete). */
+function proximaOcorrencia(c, aPartirDe) {
+  const x = intervaloDe(c);
+  const ini = iso10(c && c.data);
+  if (!x || !dataValida(ini)) return null;
+  const de = iso10(aPartirDe);
+  const d = de <= ini ? ini : somarDias(ini, Math.ceil(diasEntre(ini, de) / x) * x);
+  return d <= ultimoDia(c) ? d : null;
 }
 
 /** Quantos dias o evento dura (1 quando não tem fim). */
@@ -81,8 +138,18 @@ function diasNoIntervalo(c, de, ate) {
   const ini = iso10(c && c.data);
   if (!dataValida(ini)) return [];
   const fim = ultimoDia(c);
-  const total = diasEntre(ini, fim) + 1;
+  const x = intervaloDe(c);
   const out = [];
+  if (x) {
+    const vezes = diasEntre(ini, fim) / x + 1;
+    for (let i = 0; i < Math.min(vezes, MAX_DIAS_REPETICAO); i++) {
+      const d = somarDias(ini, i * x);
+      if (d > ate) break;
+      if (d >= de) out.push({ data: d, dia: i + 1, total: vezes, intervalo: x });
+    }
+    return out;
+  }
+  const total = diasEntre(ini, fim) + 1;
   // Teto por segurança: dado torto no banco nunca vira laço longo.
   for (let i = 0; i < Math.min(total, MAX_DIAS); i++) {
     const d = somarDias(ini, i);
@@ -92,23 +159,38 @@ function diasNoIntervalo(c, de, ate) {
   return out;
 }
 
-/** De quando buscar `data` pra pegar evento que começou antes de `de`. */
-const inicioDaBusca = (de) => somarDias(iso10(de), -(MAX_DIAS - 1));
+/** De quando buscar `data` pra pegar evento que começou antes de `de` (a repetição vai até 1 ano). */
+const inicioDaBusca = (de) => somarDias(iso10(de), -(MAX_DIAS_REPETICAO - 1));
 
 /** O evento (de um ou mais dias) toca a janela [de, ate]? */
-const cruzaIntervalo = (c, de, ate) => iso10(c.data) <= ate && ultimoDia(c) >= de;
+const cruzaIntervalo = (c, de, ate) => (intervaloDe(c)
+  ? diasNoIntervalo(c, de, ate).length > 0
+  : iso10(c.data) <= ate && ultimoDia(c) >= de);
 
 /**
  * Mudou só o início: o evento mantém a duração (um de 2 dias continua de 2).
  * Devolve o novo fim, ou null quando o evento é de um dia só.
  */
 function fimAoMoverInicio(antigo, novaData) {
+  if (intervaloDe(antigo)) return somarDias(iso10(novaData), diasEntre(iso10(antigo.data), iso10(antigo.data_fim)));
   const total = antigo ? totalDias(antigo) : 1;
   return total > 1 ? somarDias(iso10(novaData), total - 1) : null;
 }
 
 /** " (dia 2 de 3)" — sufixo pra texto (WhatsApp/briefing). Vazio em evento de um dia. */
-const sufixoDoDia = (dia, total) => (total > 1 ? ` (dia ${dia} de ${total})` : '');
+const sufixoDoDia = (dia, total, intervalo) => (intervalo ? ` (a cada ${intervalo} dias)`
+  : total > 1 ? ` (dia ${dia} de ${total})` : '');
+
+/** Hoje em São Paulo (AAAA-MM-DD). */
+const hojeSP = (agora = new Date()) => agora.toLocaleDateString('en-CA', { timeZone: 'America/Sao_Paulo' });
+
+/**
+ * As marcas de lembrete de um compromisso que SE REPETE, como ele vai ficar:
+ * a próxima data a avisar (hoje ou depois) e `lembrete_enviado` sempre true.
+ */
+function marcasDoLembrete(c, hoje = hojeSP()) {
+  return { lembrete_enviado: true, lembrete_proximo: c.lembrete_ativo ? proximaOcorrencia(c, hoje) : null };
+}
 
 // ─── "de 27 a 28/11" no WhatsApp ────────────────────────────────────────────
 const MESES_RE = 'janeiro|fevereiro|mar[çc]o|abril|maio|junho|julho|agosto|setembro|outubro|novembro|dezembro';
@@ -219,4 +301,6 @@ module.exports = {
   MAX_DIAS, validarPeriodo, ultimoDia, totalDias, diasNoIntervalo, inicioDaBusca,
   cruzaIntervalo, fimAoMoverInicio, sufixoDoDia, lerPeriodoNaFrase, dataCurta,
   somarDias, diasEntre,
+  MIN_INTERVALO, MAX_INTERVALO, MAX_DIAS_REPETICAO, validarRepeticao, intervaloDe, proximaOcorrencia,
+  marcasDoLembrete, hojeSP,
 };

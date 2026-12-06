@@ -62,6 +62,7 @@ const MES_PT = {
 const {
   lerPeriodoNaFrase, inicioDaBusca: inicioDaBuscaComp, cruzaIntervalo: cruzaIntervaloComp,
   diasNoIntervalo: diasNoIntervaloComp, ultimoDia: ultimoDiaComp, dataCurta: dataCurtaComp,
+  intervaloDe: intervaloDeComp, marcasDoLembrete: marcasDoLembreteComp,
 } = require('../services/compromissoPeriodo');
 
 function parseDataPt(t) {
@@ -1010,7 +1011,7 @@ module.exports = async function handleGrow(mensagem, ctx, opts = {}) {
         const [primeiro] = diasNoIntervaloComp(c, deStr, ateStr);
         if (!primeiro || primeiro.total === 1) return c;
         const ate = dataCurtaComp(ultimoDiaComp(c));
-        const quando = primeiro.dia === 1 ? ` (até ${ate})` : ` (dia ${primeiro.dia} de ${primeiro.total}, até ${ate})`;
+        const quando = primeiro.intervalo ? ` (a cada ${primeiro.intervalo} dias, até ${ate})` : primeiro.dia === 1 ? ` (até ${ate})` : ` (dia ${primeiro.dia} de ${primeiro.total}, até ${ate})`;
         return { ...c, data: primeiro.data, titulo: `${c.titulo}${quando}` };
       })
       .sort((a, b) => String(a.data).localeCompare(String(b.data))
@@ -1041,7 +1042,7 @@ module.exports = async function handleGrow(mensagem, ctx, opts = {}) {
     const ant = parseAntecedenciaPt(msg);
     const hojeStr = isoD(new Date());
     const { data: ultimo } = await supabase.from('compromissos')
-      .select('id, titulo, hora')
+      .select('*') // `*`: traz a repetição (213) sem quebrar antes da migration
       .eq('user_id', user.id).gte('data', hojeStr)
       .order('created_at', { ascending: false }).limit(1).maybeSingle();
     if (!ultimo) {
@@ -1049,7 +1050,10 @@ module.exports = async function handleGrow(mensagem, ctx, opts = {}) {
       return;
     }
     await supabase.from('compromissos')
-      .update({ lembrete_antecedencia: ant.minutos, lembrete_ativo: true, lembrete_enviado: false })
+      .update({
+        lembrete_antecedencia: ant.minutos, lembrete_ativo: true, lembrete_enviado: false,
+        ...(intervaloDeComp(ultimo) ? marcasDoLembreteComp({ ...ultimo, lembrete_ativo: true }) : {}),
+      })
       .eq('id', ultimo.id);
     await enviarTexto(phone, `🔔 Feito! Pro *${ultimo.titulo}*, ${fmtAntecedencia(ant.minutos, !!ultimo.hora).toLowerCase()}.`);
     return;

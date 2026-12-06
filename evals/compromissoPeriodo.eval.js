@@ -52,6 +52,10 @@ function bancoFalso(tabelas, cfg = {}) {
         log.push(['recusado', nome, { ...patch }]);
         return { data: null, error: { message: 'column "data_fim" of relation "compromissos" does not exist' } };
       }
+      if (cfg.sem213 && patch && ('intervalo_dias' in patch || 'lembrete_proximo' in patch)) {
+        log.push(['recusado', nome, { ...patch }]);
+        return { data: null, error: { message: "Could not find the 'intervalo_dias' column of 'compromissos' in the schema cache" } };
+      }
       if (modo === 'insert') {
         const row = { id: `c${rows.length + 1}`, ...patch };
         rows.push(row); log.push(['insert', nome, { ...patch }]);
@@ -125,7 +129,7 @@ function carregar(rel, stubs) {
     [{ data: '2026-11-27', dia: 1, total: 1 }], '§1 fim torto no banco (antes do início) vira um dia, nunca laço');
   eq(P.diasNoIntervalo({ data: '2026-01-01', data_fim: '2030-01-01' }, '2026-01-01', '2030-12-31').length, P.MAX_DIAS,
     '§1 fim absurdo no banco tem teto');
-  eq(P.inicioDaBusca('2026-11-28'), '2026-09-30', '§1 busca começa 59 dias antes (pega evento de até 60 dias)');
+  eq(P.inicioDaBusca('2026-11-28'), '2025-11-28', '§1 busca começa 365 dias antes (pega repetição de até 1 ano — migration 213)');
   ok(P.cruzaIntervalo(ev, '2026-11-29', '2026-12-05'), '§1 cruza pelo último dia');
   ok(!P.cruzaIntervalo(ev, '2026-11-30', '2026-12-05'), '§1 não cruza depois do fim');
   eq(P.fimAoMoverInicio(ev, '2026-12-10'), '2026-12-12', '§1 mudar o início mantém os 3 dias');
@@ -274,6 +278,89 @@ function carregar(rel, stubs) {
       { id: 's', user_id: 'u', data: '2026-12-02', data_fim: null },
     ] } });
   eq(r.json.itens.map((c) => c.id), ['p', 's'], '§4 listar por período traz o que começou antes e ainda acontece');
+
+  // ═══════════════════════════════════════════════════════════════════════
+  console.log('── 4b. repetir a cada X dias (213) ──');
+  {
+    const RENATO = { id: 'r', user_id: 'u', grupo_id: 'g', titulo: 'Aplicação', data: '2026-12-01', data_fim: '2026-12-30', intervalo_dias: 14, hora: null, cor: '#1', local: null };
+    const datas = (c, de, ate) => P.diasNoIntervalo(c, de, ate).map((d) => d.data);
+    eq(datas(RENATO, '2026-01-01', '2027-12-31'), ['2026-12-01', '2026-12-15', '2026-12-29'], '⚠️ §4b o pedido: 01/12 a 30/12 a cada 14 dias = 01, 15 e 29');
+    eq(P.diasNoIntervalo(RENATO, '2026-12-10', '2026-12-20'), [{ data: '2026-12-15', dia: 2, total: 3, intervalo: 14 }], '§4b janela no meio pega só a 2ª vez');
+    eq(datas(RENATO, '2026-12-02', '2026-12-14'), [], '§4b entre uma vez e outra: nada');
+    eq([P.cruzaIntervalo(RENATO, '2026-12-02', '2026-12-14'), P.cruzaIntervalo(RENATO, '2026-12-15', '2026-12-15'), P.cruzaIntervalo(RENATO, '2026-12-30', '2026-12-31')], [false, true, false], '§4b cruza só se houver data dele na janela');
+    eq(P.ultimoDia(RENATO), '2026-12-29', '§4b a última vez é 29/12, não 30/12');
+    eq(['2026-11-01', '2026-12-01', '2026-12-02', '2026-12-15', '2026-12-29', '2026-12-30'].map((d) => P.proximaOcorrencia(RENATO, d)),
+      ['2026-12-01', '2026-12-01', '2026-12-15', '2026-12-15', '2026-12-29', null], '§4b próxima data');
+    eq(P.fimAoMoverInicio(RENATO, '2026-12-03'), '2027-01-01', '§4b mudar o início leva o fim junto');
+    // Regra contra força bruta: qualquer intervalo, qualquer dia.
+    let tortos = 0;
+    for (const x of [2, 3, 7, 14, 30, 180]) for (const span of [x, x + 1, 59, 60, 200, 365]) {
+      if (span < x) continue;
+      const c = { data: '2027-11-20', data_fim: P.somarDias('2027-11-20', span), intervalo_dias: x };
+      const bruto = [];
+      for (let i = 0; i <= span; i++) if (i % x === 0) bruto.push(P.somarDias(c.data, i));
+      if (JSON.stringify(datas(c, '2000-01-01', '2099-01-01')) !== JSON.stringify(bruto)) tortos++;
+      for (let i = -3; i <= span + 3; i++) {
+        const d = P.somarDias(c.data, i);
+        if (P.proximaOcorrencia(c, d) !== (bruto.find((b) => b >= d) || null)) tortos++;
+        if (P.cruzaIntervalo(c, d, d) !== bruto.includes(d)) tortos++;
+        if (bruto.includes(d) && c.data < P.inicioDaBusca(d)) tortos++;
+      }
+    }
+    eq(tortos, 0, '⚠️ §4b bate com a força bruta (e a busca alcança a última vez de 1 ano)');
+    eq(P.validarRepeticao('2026-12-01', '2026-12-30', 14), { ok: true, dataFim: '2026-12-30', intervalo: 14 }, '§4b válida');
+    eq(P.validarRepeticao('2026-12-01', '2026-12-30', null), { ok: true, dataFim: '2026-12-30', intervalo: null }, '§4b sem intervalo = dias seguidos, como antes');
+    for (const [fim, x] of [['2026-12-10', 14], [null, 14], ['2026-12-30', 1], ['2026-12-30', 2.5], ['2026-12-30', 'x'], ['2026-12-30', 181], ['2027-12-02', 14], ['2026-12-32', 14]]) {
+      ok(!P.validarRepeticao('2026-12-01', fim, x).ok, `§4b recusa fim ${fim} / intervalo ${x}`);
+    }
+    eq(P.sufixoDoDia(2, 3, 14), ' (a cada 14 dias)', '§4b sufixo do resumo da manhã');
+    eq(P.hojeSP(new Date('2026-12-02T02:30:00Z')), '2026-12-01', '§4b hoje é o de São Paulo');
+
+    const feedDe = async (de, ate) => (await carregar('src/services/agendaFeed.js', { 'db/supabase': bancoFalso({ compromissos: [{ ...RENATO }] }).db })
+      .montarFeed('g', de, ate, { userId: 'u' })).filter((e) => e.source === 'compromisso');
+    eq((await feedDe('2026-12-01', '2026-12-31')).map((e) => [e.id, e.data]),
+      [['comp-r-2026-12-01', '2026-12-01'], ['comp-r-2026-12-15', '2026-12-15'], ['comp-r-2026-12-29', '2026-12-29']], '⚠️ §4b o feed mostra só as 3 datas');
+    eq((await feedDe('2026-12-15', '2026-12-15'))[0]?.periodo, { dia: 2, total: 3, inicio: '2026-12-01', fim: '2026-12-29', intervalo: 14 }, '§4b o resumo do dia 15 traz');
+    eq((await feedDe('2026-12-16', '2026-12-16')).length, 0, '⚠️ §4b o resumo do dia 16 NÃO traz (era a queixa)');
+
+    // rotas — datas longe no futuro: a próxima a avisar é sempre a 1ª
+    const base = { titulo: 'Aplicação', data: '2090-12-01', data_fim: '2090-12-30', hora: '08:00', lembrete_ativo: true, lembrete_antecedencia: 60 };
+    let q = await chamar('post', '/compromissos', { body: { ...base, intervalo_dias: 14 }, tabelas: { users: usuarios() } });
+    const g = q.tabelas.compromissos?.[0] || {};
+    eq([q.status, g.intervalo_dias, g.lembrete_proximo, g.lembrete_enviado], [200, 14, '2090-12-01', true], '⚠️ §4b cria; a consulta comum do lembrete nunca o pega');
+    q = await chamar('post', '/compromissos', { body: { ...base, intervalo_dias: 14, lembrete_ativo: false }, tabelas: { users: usuarios() } });
+    eq(q.tabelas.compromissos[0].lembrete_proximo, null, '§4b lembrete desligado: nada a avisar');
+    q = await chamar('post', '/compromissos', { body: { ...base, intervalo_dias: null }, tabelas: { users: usuarios() }, cfg: { sem213: true } });
+    ok(q.status === 200 && !('intervalo_dias' in q.tabelas.compromissos[0]) && !('lembrete_proximo' in q.tabelas.compromissos[0]), '⚠️ §4b sem repetir: grava sem as colunas novas, com ou sem a 213');
+    q = await chamar('post', '/compromissos', { body: { ...base, intervalo_dias: 14 }, tabelas: { users: usuarios() }, cfg: { sem213: true } });
+    ok(q.status === 503 && !/column|intervalo_dias|schema/i.test(q.json.erro), '§4b sem a 213, repetir: 503 sem jargão');
+    q = await chamar('post', '/compromissos', { body: { ...base, intervalo_dias: 40 }, tabelas: { users: usuarios() } });
+    ok(q.status === 400 && !(q.tabelas.compromissos || []).length, '§4b intervalo maior que o período: 400');
+
+    const salvo = (extra = {}) => ({ users: usuarios(), compromissos: [{ id: 'k', user_id: 'u', grupo_id: 'g', ...base, intervalo_dias: 14, lembrete_enviado: true, lembrete_proximo: '2090-12-15', ...extra }] });
+    const put = (body, tabelas, cfg) => chamar('put', '/compromissos/:id', { params: { id: 'k' }, body, tabelas, cfg });
+    q = await put({ ...base, titulo: 'Outro nome', intervalo_dias: 14 }, salvo());
+    eq([q.status, q.json.titulo, q.json.lembrete_proximo, q.json.lembrete_enviado], [200, 'Outro nome', '2090-12-15', true], '⚠️ §4b mudar só o título não repete o aviso que já saiu');
+    q = await put({ hora: '10:00' }, salvo());
+    eq([q.json.hora, q.json.lembrete_proximo, q.json.lembrete_enviado, q.json.intervalo_dias], ['10:00', '2090-12-01', true, 14], '§4b mudar só a hora recalcula e segue repetido');
+    q = await put({ data: '2090-12-03' }, salvo());
+    eq([q.json.data, q.json.data_fim, q.json.intervalo_dias, q.json.lembrete_proximo], ['2090-12-03', '2091-01-01', 14, '2090-12-03'], '§4b mover o início leva a série');
+    q = await put({ ...base, data_fim: null, intervalo_dias: null }, salvo());
+    eq([q.json.data_fim, q.json.intervalo_dias, q.json.lembrete_proximo, q.json.lembrete_enviado], [null, null, null, false], '⚠️ §4b parar de repetir: volta a ser comum e o lembrete comum vale');
+    q = await put({ ...base, data_fim: null }, salvo());
+    eq([q.status, q.json.data_fim, q.json.intervalo_dias], [200, null, null], '§4b tela antiga que tira o "até" também para a repetição');
+    q = await put({ ...base }, salvo());
+    eq([q.status, q.json.intervalo_dias, q.json.lembrete_proximo], [200, 14, '2090-12-15'], '§4b tela antiga que só salva não perde a repetição');
+    q = await put({ ...base, intervalo_dias: 7 }, { users: usuarios(), compromissos: [{ id: 'k', user_id: 'u', ...base, lembrete_enviado: true }] });
+    eq([q.json.intervalo_dias, q.json.lembrete_proximo, q.json.lembrete_enviado], [7, '2090-12-01', true], '§4b compromisso comum passa a repetir');
+    const comum = () => ({ users: usuarios(), compromissos: [{ id: 'k', user_id: 'u', ...base, lembrete_enviado: true }] });
+    q = await put({ ...base, hora: '11:00', intervalo_dias: null }, comum(), { sem213: true });
+    eq([q.status, q.json.hora, q.json.lembrete_enviado], [200, '11:00', false], '⚠️ §4b sem a 213, editar o comum grava como sempre');
+    q = await put({ ...base, intervalo_dias: 7 }, comum(), { sem213: true });
+    eq(q.status, 503, '§4b sem a 213, passar a repetir: 503');
+    q = await put({ hora: '11:00' }, { users: usuarios(), compromissos: [{ id: 'k', user_id: 'outro', ...base }] });
+    eq(q.status, 404, '§4b de outra pessoa: 404');
+  }
 
   // ═══════════════════════════════════════════════════════════════════════
   console.log('── 5. o WhatsApp de verdade ──');

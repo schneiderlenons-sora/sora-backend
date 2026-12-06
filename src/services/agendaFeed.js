@@ -72,7 +72,8 @@ async function montarFeed(grupoId, deStr, ateStr, opts = {}) {
           id: varios ? `comp-${c.id}-${d.data}` : `comp-${c.id}`, source: 'compromisso', titulo: c.titulo,
           data: varios ? d.data : c.data, hora: c.hora || null,
           cor: c.cor || '#7c3aed', local: c.local || null, deeplink: '/grow/agenda', editavel: true, raw: c,
-          ...(varios ? { periodo: { dia: d.dia, total: d.total, inicio: String(c.data).slice(0, 10), fim: ultimoDia(c) } } : {}),
+          ...(varios ? { periodo: { dia: d.dia, total: d.total, inicio: String(c.data).slice(0, 10), fim: ultimoDia(c),
+            ...(d.intervalo ? { intervalo: d.intervalo } : {}) } } : {}),
         });
       }
     }

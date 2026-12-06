@@ -1405,16 +1405,42 @@ cron.schedule('0 9 * * *', async () => {
 const { decidirLembrete, quandoTexto } = require('../services/lembreteCompromisso');
 const MAX_TENTATIVAS_LEMBRETE = 3;
 const tentativasLembrete = new Map(); // id → envios recusados (memória do processo)
+const { proximaOcorrencia, somarDias: somarDiasComp } = require('../services/compromissoPeriodo');
+
+// A MARCA do aviso, que garante um envio só. Compromisso comum: `lembrete_enviado`.
+// Compromisso que SE REPETE (migration 213): `lembrete_proximo`, que pula pra
+// próxima data — a troca só vale pra quem ainda encontra a data que leu.
+function marcaDoLembrete(c, sp) {
+  if (!c.repeticao) {
+    return {
+      reservar: () => supabase.from('compromissos').update({ lembrete_enviado: true })
+        .eq('id', c.id).eq('lembrete_enviado', false).select('id'),
+      devolver: () => supabase.from('compromissos').update({ lembrete_enviado: false }).eq('id', c.id),
+    };
+  }
+  // Nunca volta no tempo: servidor parado ou avisos desligados por semanas não
+  // viram uma fila de avisos velhos.
+  const seguinte = somarDiasComp(c.data, 1);
+  const proxima = proximaOcorrencia(c.repeticao, seguinte > sp.dataStr ? seguinte : sp.dataStr);
+  return {
+    reservar: () => supabase.from('compromissos').update({ lembrete_proximo: proxima })
+      .eq('id', c.id).eq('lembrete_proximo', c.data).select('id'),
+    devolver: () => {
+      const q = supabase.from('compromissos').update({ lembrete_proximo: c.data }).eq('id', c.id);
+      return proxima ? q.eq('lembrete_proximo', proxima) : q.is('lembrete_proximo', null);
+    },
+  };
+}
 
 async function avisarCompromisso(c, sp) {
   const decisao = decidirLembrete(c, sp);
   if (decisao === 'esperar') return 'esperar';
+  const marca = marcaDoLembrete(c, sp);
 
   if (decisao === 'expirado') {
     // Passou mais de 1h do início sem aviso — tarde demais pra servir. Fica
     // no log, porque é o rastro de um aviso que a pessoa NÃO recebeu.
-    await supabase.from('compromissos').update({ lembrete_enviado: true })
-      .eq('id', c.id).eq('lembrete_enviado', false);
+    await marca.reservar();
     console.warn(`📅 Lembrete compromisso EXPIRADO sem envio (${c.id}, ${c.data} ${c.hora || 'dia todo'})`);
     return 'expirado';
   }
@@ -1432,10 +1458,7 @@ async function avisarCompromisso(c, sp) {
   const suprimir = ehHoje && await briefingCobriuCompromisso(c.user_id, c.created_at, sp.dataStr, c.hora, c.lembrete_antecedencia);
 
   // Reserva atômica — quem não conseguiu virar a marca não envia.
-  const { data: pego, error: errPego } = await supabase.from('compromissos')
-    .update({ lembrete_enviado: true })
-    .eq('id', c.id).eq('lembrete_enviado', false)
-    .select('id');
+  const { data: pego, error: errPego } = await marca.reservar();
   if (errPego || !pego || !pego.length) return 'ja-reservado';
   if (suprimir) return 'coberto-pelo-briefing';
 
@@ -1474,7 +1497,7 @@ async function avisarCompromisso(c, sp) {
     const n = (tentativasLembrete.get(c.id) || 0) + 1;
     tentativasLembrete.set(c.id, n);
     if (n < MAX_TENTATIVAS_LEMBRETE) {
-      await supabase.from('compromissos').update({ lembrete_enviado: false }).eq('id', c.id);
+      await marca.devolver();
       console.warn(`📅 Lembrete compromisso RECUSADO pela Meta (${c.id}) — tento de novo (${n}/${MAX_TENTATIVAS_LEMBRETE})`);
       return 'tentar-de-novo';
     }
@@ -1493,15 +1516,31 @@ cron.schedule('* * * * *', async () => {
   // o "1 dia antes" e a virada do dia em UTC).
   const ontem   = new Date(); ontem.setDate(ontem.getDate() - 1);
   const amanha2 = new Date(); amanha2.setDate(amanha2.getDate() + 2);
-  const { data: comps } = await supabase.from('compromissos')
+
+  // Os que SE REPETEM (213) vêm à parte, pela próxima data a avisar. Sem piso
+  // de data: um que ficou pra trás é pego, expira e anda pra próxima.
+  const { data: repetidos, error: errRep } = await supabase.from('compromissos')
+    .select('id, grupo_id, user_id, titulo, hora, local, data, data_fim, intervalo_dias, lembrete_proximo, lembrete_antecedencia, created_at')
+    .eq('lembrete_ativo', true).not('intervalo_dias', 'is', null)
+    .lte('lembrete_proximo', amanha2.toISOString().slice(0, 10));
+
+  let comuns = supabase.from('compromissos')
     // `created_at` entra aqui pra responder se o briefing de hoje chegou a
     // mencionar este compromisso — ver `services/briefingCobre.js`.
     .select('id, grupo_id, user_id, titulo, hora, local, data, lembrete_antecedencia, created_at')
     .eq('lembrete_ativo', true).eq('lembrete_enviado', false)
     .gte('data', ontem.toISOString().slice(0, 10))
     .lte('data', amanha2.toISOString().slice(0, 10));
+  // Cinto e suspensório contra aviso em dobro. Só com a coluna no banco: sem a
+  // 213 a consulta de cima falha e esta fica exatamente como sempre foi.
+  if (!errRep) comuns = comuns.is('intervalo_dias', null);
+  const { data: comps } = await comuns;
 
-  for (const c of comps || []) {
+  const fila = [
+    ...(comps || []),
+    ...(errRep ? [] : repetidos || []).map((r) => ({ ...r, data: String(r.lembrete_proximo).slice(0, 10), repeticao: r })),
+  ];
+  for (const c of fila) {
     // ⚠️ Um compromisso com dado estranho não pode derrubar o aviso dos outros
     // da mesma rodada.
     try { await avisarCompromisso(c, sp); }
@@ -1518,7 +1557,7 @@ cron.schedule('* * * * *', async () => {
 const { montarFeed } = require('../services/agendaFeed');
 const { growShareCfg } = require('../services/growShare');
 // Compromisso de vários dias: "Dia de campo (dia 2 de 2)" — services/compromissoPeriodo.js.
-const sufixoDoPeriodo = (e) => (e.periodo ? require('../services/compromissoPeriodo').sufixoDoDia(e.periodo.dia, e.periodo.total) : '')
+const sufixoDoPeriodo = (e) => (e.periodo ? require('../services/compromissoPeriodo').sufixoDoDia(e.periodo.dia, e.periodo.total, e.periodo.intervalo) : '')
   + (e.anos ? ` (${e.anos})` : ''); // aniversário: "Aniversário: Ana (faz 30 anos)"
 const EMOJI_AGENDA = { aniversario: '🎂', compromisso: '📌', consulta: '🩺', recorrencia: '💰', divida: '💳', fatura: '💳', fechamento: '🧾', manutencao: '🔧' };
 
