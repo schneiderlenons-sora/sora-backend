@@ -13,7 +13,7 @@ const { formatadorDoGrupo } = require('../services/moeda');
 const { usaValorPago, ajustePorDivida, saldoDaDivida, proximaParcela } = require('../services/saldoDivida');
 const ajusteDe = async (d) => {
   if (!usaValorPago(d)) return 0;
-  try { return (await ajustePorDivida([d]))[d.id] || 0; } catch { return 0; }
+  try { return (await ajustePorDivida([d], { supabase }))[d.id] || 0; } catch { return 0; }
 };
 const cap =s => s ? s.charAt(0).toUpperCase() + s.slice(1) : s;
 
@@ -158,7 +158,7 @@ module.exports = async function handleDividas(data, ctx) {
 
     let totalDevido = 0;
     let ajustes = {};
-    try { ajustes = await ajustePorDivida(dividas); } catch { /* conta de sempre */ }
+    try { ajustes = await ajustePorDivida(dividas, { supabase }); } catch { /* conta de sempre */ }
     const linhas = dividas.map(d => {
       const restantes = Math.max(0, (d.parcelas_total || 0) - (d.parcelas_pagas || 0));
       const saldo = ajustes[d.id] && usaValorPago(d)

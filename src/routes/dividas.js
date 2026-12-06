@@ -43,7 +43,7 @@ router.get('/:phone', auth, async (req, res) => {
     for (const d of dividas || []) d.ultimo_pagamento = ultimoPg[d.id] || null;
     // Quanto foi pago a mais/a menos que a parcela (só parcelamento manual;
     // as outras ficam com 0). Falhar aqui não derruba a lista.
-    try { await anexarAjuste(dividas || []); } catch (e) { console.warn('[dividas] ajuste:', e.message); }
+    try { await anexarAjuste(dividas || [], { supabase }); } catch (e) { console.warn('[dividas] ajuste:', e.message); }
 
     // Resumo agregado
     const ativas = (dividas || []).filter(d => d.status === 'ativa' || d.status === 'em_atraso');
@@ -566,7 +566,7 @@ router.post('/:id/pagar', auth, exigirPermissao('admin', 'escrita'), async (req,
     if (!doBanco && usaValorPago(divida) && novasPagas < totalParcelas) {
       try {
         const alvo = { ...divida, parcelas_pagas: novasPagas };
-        const aj = (await ajustePorDivida([alvo]))[divida.id] || 0;
+        const aj = (await ajustePorDivida([alvo], { supabase }))[divida.id] || 0;
         quitouPeloValor = !!aj && saldoDaDivida(alvo, aj) <= 0.009;
       } catch (e) { console.warn('[dividas/pagar] saldo:', e.message); }
     }
@@ -632,7 +632,7 @@ router.post('/:id/quitar', auth, exigirPermissao('admin', 'escrita'), async (req
     let saldoLocal = restantes * (divida.valor_parcela || 0);
     // Parcelamento manual: o que foi pago a mais/a menos entra (saldoDivida.js).
     if (restantes > 0 && usaValorPago(divida)) {
-      try { saldoLocal = saldoDaDivida(divida, (await ajustePorDivida([divida]))[divida.id] || 0); } catch { /* conta antiga */ }
+      try { saldoLocal = saldoDaDivida(divida, (await ajustePorDivida([divida], { supabase }))[divida.id] || 0); } catch { /* conta antiga */ }
     }
     const valorQuitacao = parseFloat(valor) || saldoLocal;
 

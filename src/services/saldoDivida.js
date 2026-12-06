@@ -76,10 +76,13 @@ function proximaParcela(d, ajuste = d?.ajuste_pagamentos) {
  * a regra vale (as outras nem entram na consulta). Erro de leitura → `{}`:
  * o saldo volta à conta antiga, nunca quebra a tela.
  */
-async function ajustePorDivida(dividas) {
+// ⚠️ `supabase` vem de QUEM CHAMA (a rota/handler já tem o seu). Exigido aqui
+// dentro, na hora da chamada, escapava do banco falso dos evals de rota
+// (categoriaDivida.eval travava indo à rede de verdade).
+async function ajustePorDivida(dividas, { supabase } = {}) {
   const alvo = (dividas || []).filter(usaValorPago);
   if (!alvo.length) return {};
-  const supabase = require('../db/supabase');
+  supabase = supabase || require('../db/supabase');
   const { data, error } = await supabase.from('divida_pagamentos')
     .select('divida_id, valor, tipo').in('divida_id', alvo.map((d) => d.id));
   if (error) { console.warn('[saldoDivida] pagamentos:', error.message); return {}; }
@@ -92,8 +95,8 @@ async function ajustePorDivida(dividas) {
 }
 
 /** Anexa `ajuste_pagamentos` em cada dívida (0 quando a regra não vale). */
-async function anexarAjuste(dividas) {
-  const mapa = await ajustePorDivida(dividas);
+async function anexarAjuste(dividas, opts = {}) {
+  const mapa = await ajustePorDivida(dividas, opts);
   for (const d of dividas || []) d.ajuste_pagamentos = mapa[d.id] || 0;
   return dividas;
 }
