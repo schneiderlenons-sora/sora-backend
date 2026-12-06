@@ -14,6 +14,8 @@
 //   §4 GASTO DE CONTA dividido (Arisson, 06/12/2026 — boleto de R$ 522 meio a
 //      meio com a esposa): o que pode, os acertos presos ao gasto (migration
 //      211), o reembolso entrando na conta e o desfazer.
+//   §5 CONTA FIXA dividida (migration 212): as rotas que salvam e leem a divisão
+//      e o lançamento deste mês dividido na hora.
 //
 // Rodar:  node evals/divisaoCompra.eval.js
 // =============================================================================
@@ -56,6 +58,7 @@ function mundo(tabelas = {}, cfg = {}) {
       if (op === 'neq') return r[c] !== v;
       if (op === 'in') return v.includes(r[c]);
       if (op === 'notnull') return r[c] != null;
+      if (op === 'isnull') return r[c] == null;
       if (op === 'gte') return String(r[c]) >= String(v);
       if (op === 'lt') return String(r[c]) < String(v);
       if (op === 'ilike') return String(r[c] ?? '').toLowerCase() === String(v).toLowerCase();
@@ -116,6 +119,7 @@ function mundo(tabelas = {}, cfg = {}) {
       neq(c, v) { filtros.push(['neq', c, v]); return q; },
       in(c, v) { filtros.push(['in', c, v]); return q; },
       not(c, op, v) { if (op === 'is' && v === null) filtros.push(['notnull', c]); return q; },
+      is(c, v) { if (v === null) filtros.push(['isnull', c]); return q; },
       gte(c, v) { filtros.push(['gte', c, v]); return q; },
       lt(c, v) { filtros.push(['lt', c, v]); return q; },
       ilike(c, v) { filtros.push(['ilike', c, v]); return q; },
@@ -521,6 +525,45 @@ function mundo(tabelas = {}, cfg = {}) {
     eq((await criar({ id: 'n1', grupo_id: 'g', tipo: 'Gasto', valor: 522, carteira_nome: 'Itaú', pago: true })).ok, true, '§4 criar boleto já dividido numa conta manual');
     ok(/banco/.test((await criar({ id: 'n2', grupo_id: 'g', tipo: 'Gasto', valor: 90, carteira_nome: 'Nubank', pago: true })).erro || ''),
       '⚠️ §4 criar manual numa conta do banco: recusa (precisa do of_conta_id na leitura das contas)');
+  }
+
+  // ═══════════════════════════════════════════════════════════════════════
+  console.log('── 5. conta fixa dividida ──');
+  {
+    const recs = () => [
+      { id: 'r1', grupo_id: 'g', tipo: 'Gasto', dividida_com: null, divisao_modo: null, divisao_valor: null, divisao_desde: null },
+      { id: 'r2', grupo_id: 'g', tipo: 'Recebimento', dividida_com: null },
+      { id: 'rh', grupo_id: 'h', tipo: 'Gasto', dividida_com: null },
+    ];
+    const comp = require(path.join(RAIZ, 'src/services/divisaoFixa.js')).competenciaSP();
+    const txsMes = () => [
+      { id: 'agua', grupo_id: 'g', tipo: 'Gasto', valor: 90, categoria: 'Água', carteira_nome: 'Itaú', pago: true, recorrencia_id: 'r1', competencia: comp },
+      { id: 'agua-velha', grupo_id: 'g', tipo: 'Gasto', valor: 80, categoria: 'Água', carteira_nome: 'Itaú', pago: true, recorrencia_id: 'r1', competencia: '2020-01' },
+    ];
+    let r5 = await chamar(R, 'put', '/recorrencia/:id', { params: { id: 'r1' }, body: { divisao: { com: 'Esposa', modo: 'metade' } }, tabelas: { recorrencias: recs(), transacoes: txsMes(), wallets: carteiras() } });
+    const rec1 = r5.tabelas.recorrencias.find((x) => x.id === 'r1');
+    eq([r5.status, rec1.dividida_com, rec1.divisao_modo, rec1.divisao_valor, rec1.divisao_desde], [200, 'Esposa', 'metade', null, comp], '§5 dividir a conta fixa: vale do mês atual');
+    const agua = r5.tabelas.transacoes.find((t) => t.id === 'agua');
+    eq([r5.json.divididas, agua.dividida_com, agua.parte_outro, agua.divisao_fixa_aplicada], [1, 'Esposa', 45, true], '§5 o lançamento deste mês é dividido na hora');
+    eq(r5.tabelas.transacoes.find((t) => t.id === 'agua-velha').dividida_com, undefined, '⚠️ §5 meses anteriores intocados');
+
+    r5 = await chamar(R, 'put', '/recorrencia/:id', { params: { id: 'r2' }, body: { divisao: { com: 'Esposa', modo: 'metade' } }, tabelas: { recorrencias: recs(), transacoes: [], wallets: carteiras() } });
+    eq(r5.status, 400, '§5 receita fixa: 400');
+    r5 = await chamar(R, 'put', '/recorrencia/:id', { params: { id: 'rh' }, body: { divisao: { com: 'Esposa', modo: 'metade' } }, tabelas: { recorrencias: recs(), transacoes: [], wallets: carteiras() } });
+    eq([r5.status, r5.tabelas.recorrencias.find((x) => x.id === 'rh').dividida_com], [404, null], '⚠️ §5 conta fixa de outro grupo: 404, nada gravado');
+
+    const dividida = () => recs().map((x) => (x.id === 'r1' ? { ...x, dividida_com: 'Esposa', divisao_modo: 'metade', divisao_desde: '2026-12' } : x));
+    r5 = await chamar(R, 'put', '/recorrencia/:id', { params: { id: 'r1' }, body: { divisao: null }, tabelas: { recorrencias: dividida(), transacoes: [], wallets: carteiras() } });
+    const rec2 = r5.tabelas.recorrencias.find((x) => x.id === 'r1');
+    eq([r5.status, rec2.dividida_com, rec2.divisao_modo, rec2.divisao_desde], [200, null, null, null], '§5 tirar a divisão da conta fixa');
+    r5 = await chamar(R, 'put', '/recorrencia/:id', { params: { id: 'r1' }, body: { divisao: { com: 'Esposa', modo: 'metade' } }, tabelas: { recorrencias: dividida(), transacoes: [], wallets: carteiras() } });
+    eq([r5.json.mudou, r5.tabelas.recorrencias.find((x) => x.id === 'r1').divisao_desde], [false, '2026-12'], '⚠️ §5 salvar a MESMA divisão: o "desde" não anda');
+
+    r5 = await chamar(R, 'get', '/recorrencias', { tabelas: { recorrencias: [...dividida(), { id: 'rx', grupo_id: 'h', dividida_com: 'X' }] } });
+    eq(r5.json.recorrencias.map((x) => x.id), ['r1'], '§5 GET: só as divididas do grupo');
+    r5 = await chamar(R, 'put', '/recorrencia/:id', { params: { id: 'r1' }, body: { divisao: { com: 'Esposa', modo: 'metade' } }, tabelas: { recorrencias: recs(), transacoes: [], wallets: carteiras() },
+      cfg: { falhar: (nome, modo) => nome === 'recorrencias' && modo === 'select' } });
+    eq(r5.status, 500, '§5 leitura falhou: 500, nada gravado');
   }
 
   console.log(`\n${total} verificações · ${falhas.length ? `${falhas.length} FALHAS` : 'todas ok'}`);

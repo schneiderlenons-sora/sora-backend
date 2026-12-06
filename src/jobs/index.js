@@ -2523,6 +2523,26 @@ cron.schedule('*/30 * * * *', async () => {
   }
 }, { noOverlap: true });
 console.log('   • Todo dia 23:30 — medição da fatura em aberto (Open Finance)');
+// ─────────────────────────────────────────────────────────────────
+// JOB 1W — A cada 15 min: CONTA FIXA DIVIDIDA (migration 212)
+//
+// Divide os lançamentos das contas fixas que têm divisão (services/divisaoFixa.js,
+// eval: node evals/divisaoFixa.eval.js). ⚠️ SEPARADO DE PROPÓSITO do JOB 1, que
+// lança as contas fixas da base inteira: nada aqui pode impedir um lançamento.
+// Acha as linhas pelo vínculo (recorrencia_id + competencia) que TODOS os
+// caminhos já gravam. Sem a 212 a 1ª consulta falha e o job não faz nada. Custo:
+// uma consulta pequena por ciclo quando ninguém dividiu conta fixa.
+// ─────────────────────────────────────────────────────────────────
+cron.schedule('7,22,37,52 * * * *', async () => {
+  try {
+    const r = await require('../services/divisaoFixa').aplicarDivisoesFixas();
+    if (r.erro && r.erro !== 'sem_migracao') console.log('➗ Conta fixa dividida: não rodou —', r.erro);
+    else if (r.divididas || r.marcadas) console.log(`➗ Conta fixa dividida: ${r.divididas} dividido(s), ${r.marcadas} marcado(s)`);
+  } catch (e) {
+    console.log('➗ Conta fixa dividida falhou:', e.message);
+  }
+});
+console.log('   • A cada 15 min — conta fixa dividida com outra pessoa');
 
 // A linha que diz, no log do Render, se ESTE servidor manda lembrete. Na troca
 // de região é por ela (e pelo `crons` do /health) que se confere qual dos dois

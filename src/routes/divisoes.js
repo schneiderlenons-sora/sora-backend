@@ -9,6 +9,12 @@
 //   GET    /recebimentos    entradas recentes de uma conta (pra ligar ao Pix dela)
 //   POST   /acertos         registrar que a pessoa pagou a parte dela
 //   DELETE /acertos/:id     desfazer esse registro
+//   GET    /recorrencias    a divisão de cada conta fixa (migration 212)
+//   PUT    /recorrencia/:id dividir / mudar / tirar a divisão de uma conta fixa
+//
+// ⚠️ A divisão da conta fixa mora AQUI, não em routes/recorrencias.js: aquela
+// rota tem várias camadas de tolerância a migration e é caminho de todo dia —
+// mexer nela por isto não valia o risco.
 //
 // ⚠️ Sem a 206 nada quebra: leitura devolve `liberado: false` e escrita
 // responde 503 com texto pra cliente (o detalhe técnico fica no log).
@@ -21,6 +27,7 @@ const { exigirPermissao } = require('../middlewares/permissao');
 const { creditarConta } = require('../services/contaDebito');
 const { moverSaldo, gravarSaldo } = require('../services/saldoCarteira');
 const D = require('../services/divisaoCompra');
+const F = require('../services/divisaoFixa');
 
 const SEM_MIGRACAO = {
   erro: 'Dividir compras ainda está sendo liberado. Tente de novo mais tarde.',
@@ -71,6 +78,51 @@ router.put('/transacao/:id', auth, exigirPermissao('admin', 'escrita'), async (r
       return res.status(r.status || 400).json({ erro: r.erro });
     }
     res.json({ ok: true, atualizadas: r.atualizadas, linhas: r.linhas, divisao: v.divisao });
+  } catch (err) { res.status(500).json({ erro: err.message }); }
+});
+
+// ── GET /recorrencias → a divisão de cada conta fixa do grupo (212) ─────────
+router.get('/recorrencias', auth, async (req, res) => {
+  try {
+    const g = grupoDe(req);
+    if (!g) return res.json({ recorrencias: [], liberado: true });
+    const { data, error } = await supabase.from('recorrencias')
+      .select('id, dividida_com, divisao_modo, divisao_valor, divisao_desde')
+      .eq('grupo_id', g).not('dividida_com', 'is', null);
+    if (error) {
+      if (F.faltaMigracao212(error)) return res.json({ recorrencias: [], liberado: false });
+      return res.status(500).json({ erro: 'Não consegui ler as contas fixas agora.' });
+    }
+    res.json({ recorrencias: data || [], liberado: true });
+  } catch (err) { res.status(500).json({ erro: err.message }); }
+});
+
+// ── PUT /recorrencia/:id { divisao } ────────────────────────────────────────
+// Vale a partir do mês atual; os lançamentos deste mês em diante que ainda não
+// passaram pela regra são divididos na hora (o JOB 1W pega os que vierem).
+router.put('/recorrencia/:id', auth, exigirPermissao('admin', 'escrita'), async (req, res) => {
+  try {
+    const grupoId = req.grupoId;
+    const { data: rec, error } = await supabase.from('recorrencias')
+      .select('id, grupo_id, tipo, dividida_com, divisao_modo, divisao_valor, divisao_desde')
+      .eq('id', req.params.id).eq('grupo_id', grupoId).maybeSingle();
+    if (error) {
+      if (F.faltaMigracao212(error)) return semMigracao(res, 'PUT recorrencia', error);
+      return res.status(500).json({ erro: 'Não consegui ler a conta fixa agora.' });
+    }
+    if (!rec) return res.status(404).json({ erro: 'Conta fixa não encontrada.' });
+    const p = F.patchDaRecorrencia(rec, req.body?.divisao, F.competenciaSP());
+    if (!p.ok) return res.status(400).json({ erro: p.erro });
+    if (p.patch) {
+      const { error: eu } = await supabase.from('recorrencias').update(p.patch).eq('id', rec.id).eq('grupo_id', grupoId);
+      if (eu) {
+        if (F.faltaMigracao212(eu)) return semMigracao(res, 'PUT recorrencia', eu);
+        return res.status(500).json({ erro: 'Não consegui salvar a divisão agora. Tente de novo.' });
+      }
+    }
+    // Melhor esforço: se falhar, o JOB 1W divide no próximo ciclo.
+    const r = p.patch && p.patch.dividida_com ? await F.aplicarDivisoesFixas({ grupoId, recorrenciaId: rec.id }) : { divididas: 0 };
+    res.json({ ok: true, mudou: !!p.patch, divididas: r.divididas || 0 });
   } catch (err) { res.status(500).json({ erro: err.message }); }
 });
 
