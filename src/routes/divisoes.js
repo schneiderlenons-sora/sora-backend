@@ -1,10 +1,11 @@
 // =============================================================================
-// /api/divisoes — compra do cartão dividida com outra pessoa (migration 206).
+// /api/divisoes — compra do cartão (migration 206) ou gasto de conta (211)
+// dividido com outra pessoa.
 // Regras em services/divisaoCompra.js (eval:divisao-compra).
 //
 //   PUT    /transacao/:id   dividir / mudar / tirar a divisão de uma compra
 //   GET    /pessoas         nomes já usados (sugestão do "com quem?")
-//   GET    /acertos         o que cada pessoa já acertou de uma fatura
+//   GET    /acertos         o que cada pessoa já acertou de uma fatura (ou de um gasto)
 //   GET    /recebimentos    entradas recentes de uma conta (pra ligar ao Pix dela)
 //   POST   /acertos         registrar que a pessoa pagou a parte dela
 //   DELETE /acertos/:id     desfazer esse registro
@@ -50,10 +51,17 @@ router.put('/transacao/:id', auth, exigirPermissao('admin', 'escrita'), async (r
     if (error) return res.status(500).json({ erro: 'Não consegui ler o lançamento agora.' });
     if (!tx) return res.status(404).json({ erro: 'Lançamento não encontrado.' });
 
-    // Tirar a divisão vale sempre; dividir, só compra de cartão.
+    // Dividir: conforme motivoNaoDivide. Tirar: vale sempre — menos num gasto
+    // de conta com pagamento já registrado (o acerto ficaria solto, apontando
+    // pra um gasto que não está mais dividido). Sem a 211 não há acerto de gasto.
     if (v.divisao) {
       const motivo = D.motivoNaoDivide(tx, await carteiraPorNome(grupoId, tx.carteira_nome));
       if (motivo) return res.status(400).json({ erro: motivo });
+    } else if (tx.dividida_com) {
+      const { data: acs } = await supabase.from('divisoes_acertos').select('id').eq('gasto_id', tx.id).eq('grupo_id', grupoId).limit(1);
+      if (acs && acs.length) {
+        return res.status(409).json({ erro: `Já tem pagamento de ${tx.dividida_com} registrado neste gasto. Desfaça o pagamento antes de tirar a divisão.` });
+      }
     }
     const r = await D.aplicarDivisao({
       grupoId, tx, divisao: v.divisao, aplicarParcelas: req.body?.aplicar_parcelas === true,
@@ -92,11 +100,22 @@ router.get('/pessoas', auth, async (req, res) => {
   } catch (err) { res.status(500).json({ erro: err.message }); }
 });
 
-// ── GET /acertos?cartao_id=&competencia= ────────────────────────────────────
+// ── GET /acertos?cartao_id=&competencia=  ou  ?gasto_id= ────────────────────
 router.get('/acertos', auth, async (req, res) => {
   try {
     const g = grupoDe(req);
-    const { cartao_id, competencia } = req.query;
+    const { cartao_id, competencia, gasto_id } = req.query;
+    if (g && gasto_id) {
+      const { data, error } = await supabase.from('divisoes_acertos')
+        .select('id, pessoa, pessoa_chave, valor, forma, wallet_id, transacao_id, created_at')
+        .eq('grupo_id', g).eq('gasto_id', gasto_id)
+        .order('created_at', { ascending: true });
+      if (error) {
+        if (D.faltaMigracao(error) || D.faltaMigracao211(error)) return res.json({ acertos: [], liberado: false });
+        return res.status(500).json({ erro: 'Não consegui ler os acertos agora.' });
+      }
+      return res.json({ acertos: data || [], liberado: true });
+    }
     if (!g || !cartao_id || !ehCompetencia(competencia)) return res.json({ acertos: [], liberado: true });
     const { data, error } = await supabase.from('divisoes_acertos')
       .select('id, pessoa, pessoa_chave, valor, forma, wallet_id, transacao_id, created_at')
@@ -154,20 +173,36 @@ router.post('/acertos', auth, exigirPermissao('admin', 'escrita'), async (req, r
     if (!v.ok) return res.status(400).json({ erro: v.erro });
     const a = v.acerto;
 
-    const { data: cartao } = await supabase.from('wallets')
-      .select('id, nome, tipo').eq('id', a.cartao_id).eq('grupo_id', grupoId).maybeSingle();
-    if (!cartao || cartao.tipo !== 'Crédito') return res.status(400).json({ erro: 'Cartão não encontrado.' });
+    // O acerto é de uma FATURA (cartão) ou de um GASTO de conta (211).
+    let cartao = null, gasto = null;
+    if (a.gasto_id) {
+      const { data: g2 } = await supabase.from('transacoes')
+        .select('id, tipo, observacao, categoria, carteira_nome, dividida_com')
+        .eq('id', a.gasto_id).eq('grupo_id', grupoId).maybeSingle();
+      if (!g2 || g2.tipo !== 'Gasto' || !g2.dividida_com) return res.status(400).json({ erro: 'Este gasto não está dividido.' });
+      const carteiraDoGasto = await carteiraPorNome(grupoId, g2.carteira_nome);
+      // Compra de cartão se acerta pela fatura, não aqui.
+      if (carteiraDoGasto && carteiraDoGasto.tipo === 'Crédito') return res.status(400).json({ erro: 'Compra do cartão se acerta no detalhe da fatura.' });
+      gasto = g2;
+    } else {
+      const { data: c2 } = await supabase.from('wallets')
+        .select('id, nome, tipo').eq('id', a.cartao_id).eq('grupo_id', grupoId).maybeSingle();
+      if (!c2 || c2.tipo !== 'Crédito') return res.status(400).json({ erro: 'Cartão não encontrado.' });
+      cartao = c2;
+    }
 
     // ⚠️ A tabela tem de existir ANTES de mexer em dinheiro: lançar a entrada e
     // só então descobrir que o acerto não grava deixaria saldo mexido à toa.
-    const sonda = await supabase.from('divisoes_acertos').select('id').limit(1);
+    // Acerto de gasto precisa também da coluna da 211.
+    const sonda = await supabase.from('divisoes_acertos').select(gasto ? 'id, gasto_id' : 'id').limit(1);
     if (sonda.error) {
-      if (D.faltaMigracao(sonda.error)) return semMigracao(res, 'POST acertos', sonda.error);
+      if (D.faltaMigracao(sonda.error) || D.faltaMigracao211(sonda.error)) return semMigracao(res, 'POST acertos', sonda.error);
       return res.status(500).json({ erro: 'Não consegui registrar agora. Tente de novo.' });
     }
 
     const linha = {
-      grupo_id: grupoId, cartao_id: a.cartao_id, competencia: a.competencia,
+      grupo_id: grupoId,
+      ...(gasto ? { gasto_id: gasto.id } : { cartao_id: a.cartao_id, competencia: a.competencia }),
       pessoa: a.pessoa, pessoa_chave: a.pessoa_chave, valor: a.valor, forma: a.forma,
       wallet_id: a.wallet_id, transacao_id: a.transacao_id, criado_por: req.userId || null,
     };
@@ -189,7 +224,8 @@ router.post('/acertos', auth, exigirPermissao('admin', 'escrita'), async (req, r
       // voltando, não renda. Mesma função do resgate de investimento.
       const cr = await creditarConta({
         grupoId, walletId: conta.id, valor: a.valor, categoria: 'Reembolso',
-        observacao: D.descricaoDoReembolso(a.pessoa, cartao.nome), userId: req.userId,
+        observacao: gasto ? D.descricaoDoReembolsoGasto(a.pessoa, gasto) : D.descricaoDoReembolso(a.pessoa, cartao.nome),
+        userId: req.userId,
       });
       linha.transacao_id = cr?.tx?.id || null;
       const { data: ac, error } = await supabase.from('divisoes_acertos').insert(linha).select().single();

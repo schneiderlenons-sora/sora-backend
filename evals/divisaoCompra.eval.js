@@ -11,6 +11,9 @@
 //      entrada ligada, registro) e o desfazer de cada um;
 //   §3 criar a compra já dividida (avulsa e parcelada) e o "Pagar fatura" com
 //      a parte paga por fora virando acerto.
+//   §4 GASTO DE CONTA dividido (Arisson, 06/12/2026 — boleto de R$ 522 meio a
+//      meio com a esposa): o que pode, os acertos presos ao gasto (migration
+//      211), o reembolso entrando na conta e o desfazer.
 //
 // Rodar:  node evals/divisaoCompra.eval.js
 // =============================================================================
@@ -151,7 +154,7 @@ function mundo(tabelas = {}, cfg = {}) {
   const cartao = { tipo: 'Crédito' };
   const compra = { tipo: 'Gasto', categoria: 'Eletrodomésticos', valor: 300 };
   eq(D.motivoNaoDivide(compra, cartao), null, '§1 compra no cartão: pode');
-  ok(/cartão/.test(D.motivoNaoDivide(compra, { tipo: 'Corrente' })), '§1 compra na conta: ainda não');
+  eq(D.motivoNaoDivide(compra, { tipo: 'Corrente' }), null, '§1 gasto na conta (manual, pago): pode (211)');
   ok(!!D.motivoNaoDivide({ ...compra, tipo: 'Recebimento' }, cartao), '§1 entrada: não');
   ok(!!D.motivoNaoDivide({ ...compra, transferencia: true }, cartao), '§1 transferência: não');
   ok(!!D.motivoNaoDivide({ ...compra, categoria: '💳 Fatura' }, cartao), '§1 pagamento de fatura (com emoji): não');
@@ -251,7 +254,7 @@ function mundo(tabelas = {}, cfg = {}) {
 
   const naConta = [{ id: 't1', grupo_id: 'g', tipo: 'Gasto', valor: 80, carteira_nome: 'Itaú' }];
   r = await chamar(R, 'put', '/transacao/:id', { params: { id: 't1' }, body: { divisao: { com: 'E', modo: 'metade' } }, tabelas: { transacoes: naConta, wallets: carteiras() } });
-  eq([r.status, r.tabelas.transacoes[0].dividida_com], [400, undefined], '§2 compra na conta: 400');
+  eq([r.status, r.tabelas.transacoes[0].dividida_com, r.tabelas.transacoes[0].parte_outro], [200, 'E', 40], '§2 gasto na conta: divide (211)');
   r = await chamar(R, 'put', '/transacao/:id', { params: { id: 'nao' }, body: { divisao: { com: 'E', modo: 'metade' } }, tabelas: { transacoes: [{ ...parcelas()[0], grupo_id: 'h' }], wallets: carteiras() } });
   eq(r.status, 404, '⚠️ §2 lançamento de outro grupo: 404');
 
@@ -394,6 +397,131 @@ function mundo(tabelas = {}, cfg = {}) {
     tabelas: { wallets: carteiras(), transacoes: [], pagamentos_fatura: [], grupos: [{ id: 'g', moeda_base: 'BRL' }] }, cfg: { sem206: true },
   });
   eq([r.status, r.tabelas.pagamentos_fatura.length], [200, 1], '⚠️ §3 sem a 206: o pagamento da fatura vale igual');
+
+  // ═══════════════════════════════════════════════════════════════════════
+  console.log('── 4. gasto de conta dividido ──');
+  {
+    const conta = { tipo: 'Corrente', of_conta_id: null };
+    const contaBanco = { tipo: 'Corrente', of_conta_id: 'of1' };
+    const boleto = { tipo: 'Gasto', categoria: 'Moradia', valor: 522, pago: true };
+    eq(D.motivoNaoDivide(boleto, conta), null, '§4 boleto pago numa conta manual: pode');
+    eq(D.motivoNaoDivide(boleto, null), null, '§4 gasto sem conta: pode (o reembolso escolhe a conta)');
+    ok(/pendente/.test(D.motivoNaoDivide({ ...boleto, pago: false }, conta) || ''), '⚠️ §4 previsto pendente: não (pode ser juntado e apagado)');
+    ok(/banco/.test(D.motivoNaoDivide(boleto, contaBanco) || ''), '⚠️ §4 lançamento MANUAL numa conta do banco: não (pode ser juntado e apagado)');
+    eq(D.motivoNaoDivide({ ...boleto, of_tx_id: 'x' }, contaBanco), null, '§4 lançamento que VEIO do banco: pode');
+    eq(D.motivoNaoDivide({ ...boleto, pago: false }, { tipo: 'Crédito' }), null, '§4 cartão continua como antes (pendente pode)');
+    ok(!!D.motivoNaoDivide({ ...boleto, moeda: 'USD' }, conta), '§4 outra moeda: não');
+    ok(!!D.motivoNaoDivide({ ...boleto, transferencia: true }, conta), '§4 transferência: não');
+
+    eq(D.validarAcerto({ gasto_id: 'b1', pessoa: 'Esposa', valor: 261, forma: 'registro' }).acerto,
+      { gasto_id: 'b1', pessoa: 'Esposa', pessoa_chave: 'esposa', valor: 261, forma: 'registro', wallet_id: null, transacao_id: null },
+      '§4 acerto do gasto: sem cartão nem fatura');
+    eq(D.validarAcerto({ gasto_id: 'b1', cartao_id: 'c', competencia: '2026-11', pessoa: 'E', valor: 1, forma: 'registro' }).ok, false,
+      '⚠️ §4 acerto de gasto E de fatura ao mesmo tempo: recusa');
+    eq(D.validarAcerto({ gasto_id: 'b1', pessoa: 'E', valor: 1, forma: 'fatura' }).ok, false, '§4 "fatura" num gasto: recusa');
+    eq(D.descricaoDoReembolsoGasto('Esposa', { observacao: '  Boleto   condomínio ' }), 'Parte de Esposa · Boleto condomínio', '§4 descrição do reembolso');
+    eq(D.descricaoDoReembolsoGasto('Esposa', { categoria: 'Luz' }), 'Parte de Esposa · Luz', '§4 descrição sem observação usa a categoria');
+    ok(D.faltaMigracao211({ message: 'column divisoes_acertos.gasto_id does not exist' }), '§4 reconhece a falta da 211');
+
+    const gastos = () => [
+      { id: 'b1', grupo_id: 'g', tipo: 'Gasto', categoria: 'Moradia', observacao: 'Boleto', valor: 522, carteira_nome: 'Itaú', pago: true },
+      { id: 'b2', grupo_id: 'g', tipo: 'Gasto', categoria: 'Luz', valor: 200, carteira_nome: 'Itaú', pago: false },
+      { id: 'b3', grupo_id: 'g', tipo: 'Gasto', categoria: 'Água', valor: 90, carteira_nome: 'Nubank', pago: true },
+      { id: 'b4', grupo_id: 'g', tipo: 'Gasto', categoria: 'Água', valor: 90, carteira_nome: 'Nubank', pago: true, of_tx_id: 'ofx' },
+    ];
+    r = await chamar(R, 'put', '/transacao/:id', { params: { id: 'b1' }, body: { divisao: { com: 'Esposa', modo: 'metade' } }, tabelas: { transacoes: gastos(), wallets: carteiras() } });
+    eq([r.status, r.tabelas.transacoes[0].dividida_com, r.tabelas.transacoes[0].parte_outro], [200, 'Esposa', 261], '§4 boleto de 522 meio a meio: parte 261');
+    r = await chamar(R, 'put', '/transacao/:id', { params: { id: 'b2' }, body: { divisao: { com: 'Esposa', modo: 'metade' } }, tabelas: { transacoes: gastos(), wallets: carteiras() } });
+    eq([r.status, r.tabelas.transacoes[1].dividida_com], [400, undefined], '⚠️ §4 rota: previsto pendente recusa');
+    r = await chamar(R, 'put', '/transacao/:id', { params: { id: 'b3' }, body: { divisao: { com: 'Esposa', modo: 'metade' } }, tabelas: { transacoes: gastos(), wallets: carteiras() } });
+    eq([r.status, r.tabelas.transacoes[2].dividida_com], [400, undefined], '⚠️ §4 rota: manual em conta do banco recusa');
+    r = await chamar(R, 'put', '/transacao/:id', { params: { id: 'b4' }, body: { divisao: { com: 'Esposa', modo: 'metade' } }, tabelas: { transacoes: gastos(), wallets: carteiras() } });
+    eq([r.status, r.tabelas.transacoes[3].parte_outro], [200, 45], '§4 rota: o lançamento do banco divide');
+
+    const dividido = () => gastos().map((t) => (t.id === 'b1' ? { ...t, dividida_com: 'Esposa', parte_outro: 261 } : t));
+
+    // Mandou pra conta manual: entrada fora das receitas, saldo sobe, acerto preso ao gasto.
+    r = await chamar(R, 'post', '/acertos', {
+      body: { gasto_id: 'b1', pessoa: 'Esposa', valor: 261, forma: 'conta', wallet_id: 'conta' },
+      tabelas: { transacoes: dividido(), wallets: carteiras(), divisoes_acertos: [] },
+    });
+    const ent = r.tabelas.transacoes.find((t) => t.id === r.json?.transacao_id);
+    const ac = (r.tabelas.divisoes_acertos || [])[0];
+    eq([r.status, ac && ac.gasto_id, ac && ac.cartao_id, ac && ac.competencia], [200, 'b1', undefined, undefined], '§4 acerto gravado no GASTO (sem cartão/fatura)');
+    ok(!!ent && ent.tipo === 'Recebimento' && ent.transferencia === true && ent.categoria === 'Reembolso' && Number(ent.valor) === 261,
+      '§4 o reembolso entra na conta como Reembolso, fora das receitas');
+    ok(!!ent && /Parte de Esposa · Boleto/.test(ent.observacao || ''), '§4 descrição do reembolso cita o gasto');
+    eq(r.tabelas.wallets.find((w) => w.id === 'conta').saldo, 1261, '§4 saldo da conta sobe 261');
+
+    // Desfazer: a entrada sai e o saldo volta.
+    const tabDepois = r.tabelas;
+    r = await chamar(R, 'delete', '/acertos/:id', { params: { id: ac.id }, tabelas: tabDepois });
+    eq([r.status, (r.tabelas.divisoes_acertos || []).length, r.tabelas.transacoes.some((t) => t.id === ent.id), r.tabelas.wallets.find((w) => w.id === 'conta').saldo],
+      [200, 0, false, 1000], '§4 desfazer: entrada apagada, acerto sai, saldo volta a 1000');
+
+    r = await chamar(R, 'post', '/acertos', {
+      body: { gasto_id: 'b2', pessoa: 'Esposa', valor: 100, forma: 'registro' },
+      tabelas: { transacoes: dividido(), wallets: carteiras(), divisoes_acertos: [] },
+    });
+    eq([r.status, (r.tabelas.divisoes_acertos || []).length], [400, 0], '⚠️ §4 acerto num gasto que não está dividido: 400');
+    r = await chamar(R, 'post', '/acertos', {
+      body: { gasto_id: 'b1', pessoa: 'Esposa', valor: 261, forma: 'registro' },
+      tabelas: { transacoes: dividido().map((t) => ({ ...t, grupo_id: 'h' })), wallets: carteiras(), divisoes_acertos: [] },
+    });
+    eq(r.status, 400, '⚠️ §4 gasto de outro grupo: recusa');
+    r = await chamar(R, 'post', '/acertos', {
+      body: { gasto_id: 'p1', pessoa: 'Esposa', valor: 150, forma: 'registro' },
+      tabelas: { transacoes: parcelas().map((p) => ({ ...p, dividida_com: 'Esposa', parte_outro: 150 })), wallets: carteiras(), divisoes_acertos: [] },
+    });
+    eq([r.status, (r.tabelas.divisoes_acertos || []).length], [400, 0], '§4 compra do cartão não se acerta pelo gasto (é pela fatura)');
+    r = await chamar(R, 'post', '/acertos', {
+      body: { gasto_id: 'b1', pessoa: 'Esposa', valor: 261, forma: 'conta', wallet_id: 'banco' },
+      tabelas: { transacoes: dividido(), wallets: carteiras(), divisoes_acertos: [] },
+    });
+    eq([r.status, r.json.codigo, r.tabelas.transacoes.length], [409, 'conta_do_banco', 4], '§4 conta do banco: aponta o Pix, não lança outra entrada');
+
+    // Pix já lançado: sai das receitas, saldo intacto.
+    const comPix = [...dividido(), { id: 'pix', grupo_id: 'g', tipo: 'Recebimento', valor: 261, carteira_nome: 'Nubank', data: '2026-12-05', transferencia: false }];
+    r = await chamar(R, 'post', '/acertos', {
+      body: { gasto_id: 'b1', pessoa: 'Esposa', valor: 261, forma: 'vincular', transacao_id: 'pix' },
+      tabelas: { transacoes: comPix, wallets: carteiras(), divisoes_acertos: [] },
+    });
+    eq([r.status, r.tabelas.transacoes.find((t) => t.id === 'pix').transferencia, r.tabelas.wallets.find((w) => w.id === 'banco').saldo],
+      [200, true, 500], '§4 Pix ligado: sai das receitas, saldo não muda');
+
+    // Sem a 211 (coluna gasto_id ausente): 503 ANTES de mexer em dinheiro.
+    r = await chamar(R, 'post', '/acertos', {
+      body: { gasto_id: 'b1', pessoa: 'Esposa', valor: 261, forma: 'conta', wallet_id: 'conta' },
+      tabelas: { transacoes: dividido(), wallets: carteiras(), divisoes_acertos: [] },
+      cfg: { falhar: (nome, modo) => nome === 'divisoes_acertos' && modo === 'select' },
+    });
+    ok(r.status === 500 && r.tabelas.transacoes.length === 4 && r.tabelas.wallets.find((w) => w.id === 'conta').saldo === 1000,
+      '⚠️ §4 tabela ilegível: nada de dinheiro mexido');
+
+    // Tirar a divisão com pagamento registrado: 409.
+    r = await chamar(R, 'put', '/transacao/:id', {
+      params: { id: 'b1' }, body: { divisao: null },
+      tabelas: { transacoes: dividido(), wallets: carteiras(), divisoes_acertos: [{ id: 'a1', grupo_id: 'g', gasto_id: 'b1', pessoa: 'Esposa', valor: 261, forma: 'registro' }] },
+    });
+    eq([r.status, r.tabelas.transacoes[0].dividida_com], [409, 'Esposa'], '⚠️ §4 tirar a divisão com pagamento registrado: 409, nada muda');
+    r = await chamar(R, 'put', '/transacao/:id', { params: { id: 'b1' }, body: { divisao: null }, tabelas: { transacoes: dividido(), wallets: carteiras(), divisoes_acertos: [] } });
+    eq([r.status, r.tabelas.transacoes[0].dividida_com], [200, null], '§4 tirar a divisão sem pagamento: vale');
+
+    r = await chamar(R, 'get', '/acertos', { query: { gasto_id: 'b1' }, tabelas: { divisoes_acertos: [
+      { id: 'a1', grupo_id: 'g', gasto_id: 'b1', pessoa: 'Esposa', valor: 100, forma: 'registro' },
+      { id: 'a2', grupo_id: 'g', cartao_id: 'cc', competencia: '2026-11', pessoa: 'Esposa', valor: 50, forma: 'registro' },
+      { id: 'a3', grupo_id: 'h', gasto_id: 'b1', pessoa: 'X', valor: 9, forma: 'registro' },
+    ] } });
+    eq(r.json.acertos.map((x) => x.id), ['a1'], '§4 GET acertos do gasto: só os dele, do grupo');
+    r = await chamar(R, 'get', '/acertos', { query: { gasto_id: 'b1' }, tabelas: {}, cfg: { sem206: true } });
+    eq(r.json, { acertos: [], liberado: false }, '§4 GET sem a migration: liberado false');
+
+    // Criar já dividido numa conta (Nova transação).
+    const criar = (tx, w = carteiras()) => D.dividirAoCriar({ grupoId: 'g', tx, divisaoBruta: { com: 'Esposa', modo: 'metade' } }, { supabase: mundo({ transacoes: [tx], wallets: w }).db });
+    eq((await criar({ id: 'n1', grupo_id: 'g', tipo: 'Gasto', valor: 522, carteira_nome: 'Itaú', pago: true })).ok, true, '§4 criar boleto já dividido numa conta manual');
+    ok(/banco/.test((await criar({ id: 'n2', grupo_id: 'g', tipo: 'Gasto', valor: 90, carteira_nome: 'Nubank', pago: true })).erro || ''),
+      '⚠️ §4 criar manual numa conta do banco: recusa (precisa do of_conta_id na leitura das contas)');
+  }
 
   console.log(`\n${total} verificações · ${falhas.length ? `${falhas.length} FALHAS` : 'todas ok'}`);
   if (falhas.length) { for (const f of falhas) console.log('  ✘ ' + f); process.exit(1); }

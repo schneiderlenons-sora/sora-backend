@@ -76,7 +76,16 @@ function parteDoOutro(valorLinha, divisao) {
 
 const norm = (s) => chavePessoa(s);
 
-/** Por que esta linha NÃO pode ser dividida — ou null quando pode. */
+/**
+ * Por que esta linha NÃO pode ser dividida — ou null quando pode.
+ *
+ * Cartão: desde a 206. Gasto de CONTA (boleto, água, luz): desde 06/12/2026
+ * (sugestão do Arisson), com duas travas que existem porque a Sora pode APAGAR
+ * a linha manual ao juntá-la com a do banco (fusaoDuplicada.planoFusao) — e a
+ * divisão e os acertos dela iriam junto:
+ *  · gasto PENDENTE (previsto) — divide depois de confirmar o pagamento;
+ *  · gasto MANUAL numa conta do BANCO — divide o lançamento que o banco trouxe.
+ */
 function motivoNaoDivide(tx, carteira) {
   if (!tx) return 'Lançamento não encontrado.';
   if (tx.tipo !== 'Gasto') return 'Só dá pra dividir uma compra.';
@@ -85,8 +94,13 @@ function motivoNaoDivide(tx, carteira) {
       || cat === 'transferencias') {
     return 'Pagamento de fatura, ajuste e transferência não se dividem.';
   }
-  if (!carteira || carteira.tipo !== 'Crédito') return 'Por enquanto, só compra no cartão de crédito pode ser dividida.';
   if (tx.moeda) return 'Compra em outra moeda ainda não pode ser dividida.';
+  if (carteira && carteira.tipo === 'Crédito') return null;
+  const doBanco = !!tx.of_tx_id;
+  if (!doBanco && tx.pago === false) return 'Este gasto ainda está pendente. Divida depois de confirmar o pagamento.';
+  if (!doBanco && carteira && carteira.of_conta_id) {
+    return 'Esta conta vem do seu banco: divida o lançamento que o banco trouxe (este, lançado à mão, pode ser juntado com ele).';
+  }
   return null;
 }
 
@@ -178,7 +192,7 @@ async function dividirAoCriar({ grupoId, tx, divisaoBruta }, deps = {}) {
   if (!v.ok) return { ok: false, erro: v.erro };
   if (!v.divisao) return null;
   const supabase = deps.supabase || require('../db/supabase');
-  const { data: ws } = await supabase.from('wallets').select('id, nome, tipo').eq('grupo_id', grupoId);
+  const { data: ws } = await supabase.from('wallets').select('id, nome, tipo, of_conta_id').eq('grupo_id', grupoId);
   const carteira = (ws || []).find((w) => chavePessoa(w.nome) === chavePessoa(tx.carteira_nome));
   const motivo = motivoNaoDivide(tx, carteira);
   if (motivo) return { ok: false, erro: motivo };
@@ -186,7 +200,9 @@ async function dividirAoCriar({ grupoId, tx, divisaoBruta }, deps = {}) {
   return r.ok ? { ok: true, atualizadas: r.atualizadas } : { ok: false, erro: r.erro, codigo: r.codigo };
 }
 
-// ── Acertos (o que a outra pessoa já pagou de uma fatura) ────────────────────
+// ── Acertos (o que a outra pessoa já pagou) ──────────────────────────────────
+// Pertencem a uma FATURA (cartao_id + competencia) ou, no gasto de conta, ao
+// próprio GASTO (gasto_id, migration 211) — nunca aos dois.
 
 const FORMAS = ['conta', 'vincular', 'fatura', 'registro'];
 
@@ -195,8 +211,12 @@ function validarAcerto(b) {
   if (!b || typeof b !== 'object') return { ok: false, erro: 'Acerto inválido.' };
   const pessoa = normalizarPessoa(b.pessoa);
   if (!pessoa) return { ok: false, erro: 'Diga quem pagou.' };
-  if (!b.cartao_id) return { ok: false, erro: 'Cartão não informado.' };
-  if (!/^\d{4}-\d{2}$/.test(String(b.competencia || ''))) return { ok: false, erro: 'Fatura não informada.' };
+  const doGasto = !!b.gasto_id;
+  if (doGasto && (b.cartao_id || b.competencia)) return { ok: false, erro: 'Acerto inválido.' };
+  if (!doGasto) {
+    if (!b.cartao_id) return { ok: false, erro: 'Cartão não informado.' };
+    if (!/^\d{4}-\d{2}$/.test(String(b.competencia || ''))) return { ok: false, erro: 'Fatura não informada.' };
+  }
   const valor = cent(b.valor);
   if (!(valor > 0)) return { ok: false, erro: 'Informe o valor que a pessoa pagou.' };
   const forma = String(b.forma || '');
@@ -206,7 +226,8 @@ function validarAcerto(b) {
   return {
     ok: true,
     acerto: {
-      cartao_id: b.cartao_id, competencia: b.competencia, pessoa, pessoa_chave: chavePessoa(pessoa),
+      ...(doGasto ? { gasto_id: b.gasto_id } : { cartao_id: b.cartao_id, competencia: b.competencia }),
+      pessoa, pessoa_chave: chavePessoa(pessoa),
       valor, forma, wallet_id: b.wallet_id || null, transacao_id: forma === 'vincular' ? b.transacao_id : null,
     },
   };
@@ -215,6 +236,18 @@ function validarAcerto(b) {
 /** Texto da entrada lançada quando a pessoa manda o dinheiro (forma 'conta'). */
 function descricaoDoReembolso(pessoa, cartaoNome) {
   return `Parte de ${pessoa} · fatura ${cartaoNome || 'do cartão'}`.slice(0, 200);
+}
+
+/** Mesmo texto, quando o acerto é de um gasto de conta. */
+function descricaoDoReembolsoGasto(pessoa, gasto) {
+  const nome = String(gasto?.observacao || gasto?.categoria || 'gasto').replace(/\s+/g, ' ').trim() || 'gasto';
+  return `Parte de ${pessoa} · ${nome}`.slice(0, 200);
+}
+
+/** Erro de coluna que só existe depois da migration 211. */
+function faltaMigracao211(error) {
+  const m = String(error?.message || error || '');
+  return /gasto_id/i.test(m) && /(column|schema cache|does not exist|Could not find)/i.test(m);
 }
 
 /**
@@ -232,5 +265,6 @@ function candidatosDeRecebimento(txs, { esperado, jaUsados = new Set() } = {}) {
 
 module.exports = {
   normalizarPessoa, chavePessoa, validarDivisao, parteDoOutro, motivoNaoDivide, planoDaDivisao,
-  aplicarDivisao, dividirAoCriar, faltaMigracao, validarAcerto, descricaoDoReembolso, candidatosDeRecebimento, FORMAS,
+  aplicarDivisao, dividirAoCriar, faltaMigracao, faltaMigracao211, validarAcerto, descricaoDoReembolso,
+  descricaoDoReembolsoGasto, candidatosDeRecebimento, FORMAS,
 };
