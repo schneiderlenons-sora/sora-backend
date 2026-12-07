@@ -11,6 +11,7 @@ const { calcularResumo, calcularResumoAnual } = require('../services/resumoTrans
 // em `npm run eval:rateio`. Aqui fica só a persistência.
 const { montarRateio, montarDesfazer } = require('../services/rateio');
 const { randomUUID } = require('crypto');
+const transfConta = require('../services/transferenciaConta');
 // Conta em moeda estrangeira (migration 144). `valor` fica SEMPRE na moeda
 // BASE do grupo (migration 168); o nativo e a taxa congelada do dia vão em
 // colunas próprias.
@@ -1083,7 +1084,7 @@ router.put('/:id', auth, exigirPermissao('admin', 'escrita'), async (req, res) =
       tipo, categoria, valor, observacao, carteira_nome, data, pago,
       recorrencia_id, competencia,
     } = req.body;
-    const patch = {};
+    let patch = {};
     if (tipo !== undefined)          patch.tipo = tipo;
     if (categoria !== undefined)     patch.categoria = categoria;
     if (valor !== undefined)         patch.valor = parseFloat(valor);
@@ -1121,6 +1122,10 @@ router.put('/:id', auth, exigirPermissao('admin', 'escrita'), async (req, res) =
     // Estado ANTES (pra reconciliar o saldo da carteira pela diferença).
     const { data: antes } = await supabase.from('transacoes')
       .select('*').eq('id', req.params.id).eq('grupo_id', req.grupoId).maybeSingle();
+
+    // O formulário só conhece Gasto/Recebimento: sem isto, editar a data de uma
+    // transferência a transformava em gasto e perdia a conta de destino.
+    if (transfConta.ehTransferenciaDeContas(antes)) patch = transfConta.patchDaTransferencia(antes, patch);
 
     // ── "Transferência entre minhas contas" (relato do Breno, nov/2026) ──────
     // O banco classifica errado (TED do financiamento como transferência; Pix
@@ -1171,6 +1176,7 @@ router.put('/:id', auth, exigirPermissao('admin', 'escrita'), async (req, res) =
       // caro — 5 vezes no vencimento de dívida, 7 no valor da fatura.
       // `eval:alterar-transacao` §1 compara o serviço, caso a caso, com a
       // versão que estava escrita aqui: regressão zero.
+      if (transfConta.ehTransferenciaDeContas(antes)) await transfConta.aplicarNosSaldos(req.grupoId, antes, tx);
       const { ajustes } = ajustesDeSaldo(antes, tx);
       for (const { nome, delta } of ajustes) {
         const { data: w } = await supabase.from('wallets')
@@ -1331,6 +1337,8 @@ router.delete('/:id', auth, exigirPermissao('admin', 'escrita'), async (req, res
     // Reverte o saldo de cada alvo PAGO (por carteira).
     for (const t of alvos) {
       if (!t.pago) continue;
+      // Transferência entre contas mexeu em DUAS: desfaz as duas pontas.
+      if (transfConta.ehTransferenciaDeContas(t)) { await transfConta.aplicarNosSaldos(req.grupoId, t, null); continue; }
       const mult = t.tipo === 'Gasto' ? 1 : -1;
       const { data: wallet } = await supabase.from('wallets')
         .select('id, saldo, of_conta_id').eq('grupo_id', t.grupo_id).ilike('nome', t.carteira_nome).maybeSingle();

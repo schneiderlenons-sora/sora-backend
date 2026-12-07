@@ -2,8 +2,9 @@ const supabase = require('../db/supabase');
 const { enviarTexto, enviarBotaoLink } = require('../services/mensageiro');
 const { criarPendente } = require('../services/pendentes');
 const { registrarAjuste } = require('../services/ajusteSaldo');
+const { contaCitada } = require('../services/contaCitada');
 // Conta do Open Finance nunca tem saldo ajustado à mão (regra de ouro).
-const { moverSaldo, avisoContaDoBanco } = require('../services/saldoCarteira');
+const { moverSaldo, gravarSaldo, avisoContaDoBanco } = require('../services/saldoCarteira');
 // Conta em moeda estrangeira (migration 144). Cada linha sai NA MOEDA DELA; o
 // total converte pra moeda BASE do grupo (migration 168), porque somar dólar
 // com real seria mentira.
@@ -58,6 +59,13 @@ function normalizarBanco(nome) {
   return ehCredito ? `${nomeOficial} Crédito` : nomeOficial;
 }
 
+// "Não achei" com as contas da pessoa, nunca com uma lista de bancos.
+function textoContaNaoAchada(dito, duvida, carteiras) {
+  const lista = (duvida.length ? duvida : carteiras.filter((w) => w.tipo !== 'Crédito' && !w.arquivada)).map((w) => `• ${w.nome}`).join('\n');
+  if (duvida.length) return `🤔 *${dito}* pode ser mais de uma conta:\n${lista}\n\nManda de novo com o nome completo.`;
+  return `❌ Não achei a conta *${dito}*.` + (lista ? `\n\nSuas contas:\n${lista}\n\nManda de novo com o nome dela.` : ' Crie primeiro pelo painel.');
+}
+
 // Limite de contas por plano
 function limitePorPlano(plano) {
   if (plano === 'premium' || plano === 'platinum') return Infinity;
@@ -70,11 +78,21 @@ module.exports = async function handleWallets(data, ctx) {
   // — é o número que o cliente vê no app do banco (`fmtMoeda(v, w.moeda)`).
   const base = await moedaBaseDoGrupo(grupoId);
   const fmt = (v) => fmtMoeda(v, base);
+  const lerCarteiras = async () => {
+    const { data: ws, error } = await supabase.from('wallets').select('*').eq('grupo_id', grupoId);
+    if (error) throw error;
+    return ws || [];
+  };
 
   // ── CRIAR / DEFINIR SALDO ───────────────────────────────────────
   if (data.acao === 'set_wallet') {
     const nomeFinal = normalizarBanco(data.nome);
     if (!nomeFinal) {
+      const { conta } = await contaCitada(grupoId, data.nome, await lerCarteiras());
+      if (conta && conta.tipo !== 'Crédito') {
+        await enviarTexto(phone, `🏦 Você já tem a conta *${conta.nome}*.\n\nPara mudar o saldo dela: *ajustar saldo ${conta.nome} ${data.valor ?? 100}*\nPara lançar um gasto: *gastei ${data.valor ?? 100} no mercado ${conta.nome}*`);
+        return;
+      }
       await enviarTexto(phone, `⚠️ *"${data.nome}"* não é um banco reconhecido.\nUse: Nubank, Inter, Itaú, Bradesco, Santander, C6 Bank, Mercado Pago, Picpay, Caixa, Banco do Brasil.`);
       return;
     }
@@ -236,19 +254,13 @@ module.exports = async function handleWallets(data, ctx) {
 
   // ── ADICIONAR SALDO ─────────────────────────────────────────────
   if (data.acao === 'adicionar_saldo') {
-    const nomeFinal = normalizarBanco(data.nome);
-    if (!nomeFinal) {
-      await enviarTexto(phone, `⚠️ Banco *"${data.nome}"* não reconhecido.`);
-      return;
-    }
-
-    const { data: wallet } = await supabase.from('wallets')
-      .select('id, nome, saldo, moeda, of_conta_id').eq('grupo_id', grupoId).ilike('nome', nomeFinal).single();
-
+    const carteiras = await lerCarteiras();
+    const { conta: wallet, duvida } = await contaCitada(grupoId, data.nome, carteiras);
     if (!wallet) {
-      await enviarTexto(phone, `❌ Conta *${nomeFinal}* não encontrada. Crie primeiro com "${nomeFinal.toLowerCase()} 0".`);
+      await enviarTexto(phone, textoContaNaoAchada(data.nome, duvida, carteiras));
       return;
     }
+    const nomeFinal = wallet.nome;
     // ⚠️ Conta do banco: o próximo sync desfaria o ajuste, e o lançamento de
     // Ajuste ficaria no histórico sem dinheiro nenhum por trás.
     if (wallet.of_conta_id) {
@@ -274,19 +286,13 @@ module.exports = async function handleWallets(data, ctx) {
 
   // ── ALTERAR SALDO ───────────────────────────────────────────────
   if (data.acao === 'alterar_saldo') {
-    const nomeFinal = normalizarBanco(data.nome);
-    if (!nomeFinal) {
-      await enviarTexto(phone, `⚠️ Banco *"${data.nome}"* não reconhecido.`);
-      return;
-    }
-
-    const { data: wallet } = await supabase.from('wallets')
-      .select('id, nome, saldo, moeda, of_conta_id').eq('grupo_id', grupoId).ilike('nome', nomeFinal).single();
-
+    const carteiras = await lerCarteiras();
+    const { conta: wallet, duvida } = await contaCitada(grupoId, data.nome, carteiras);
     if (!wallet) {
-      await enviarTexto(phone, `❌ Conta *${nomeFinal}* não encontrada.`);
+      await enviarTexto(phone, textoContaNaoAchada(data.nome, duvida, carteiras));
       return;
     }
+    const nomeFinal = wallet.nome;
     if (wallet.of_conta_id) {
       await enviarTexto(phone, `🏦 *${wallet.nome}* está conectada ao seu banco pelo Open Finance: o saldo vem de lá e eu não altero à mão — ele se atualiza sozinho a cada sincronização.`);
       return;
@@ -392,28 +398,28 @@ module.exports = async function handleWallets(data, ctx) {
 
   // ── TRANSFERIR ──────────────────────────────────────────────────
   if (data.acao === 'transferir') {
-    const nomeOrigem  = normalizarBanco(data.origem);
-    const nomeDestino = normalizarBanco(data.destino);
-    const valor       = parseFloat(data.valor);
+    const valor = parseFloat(data.valor);
+    if (!(valor > 0)) { await enviarTexto(phone, '⚠️ Não entendi o valor da transferência.'); return; }
+    const carteiras = await lerCarteiras();
 
-    if (!nomeOrigem || !nomeDestino) {
-      await enviarTexto(phone, '⚠️ Banco de origem ou destino não reconhecido.');
+    const o = await contaCitada(grupoId, data.origem, carteiras);
+    if (!o.conta) { await enviarTexto(phone, textoContaNaoAchada(data.origem, o.duvida, carteiras)); return; }
+    const origem = o.conta;
+    const nomeOrigem = origem.nome;
+
+    // Destino que não existe só é criado quando é um banco conhecido e nenhuma
+    // conta dela parece ser a citada (senão nascia um "Nubank" a mais).
+    const d = await contaCitada(grupoId, data.destino, carteiras);
+    const bancoDito = d.conta || d.duvida.length ? null : normalizarBanco(String(data.destino || ''));
+    const destino = d.conta || (bancoDito && carteiras.find((w) => w.nome.trim().toLowerCase() === bancoDito.toLowerCase())) || null;
+    const nomeDestino = destino ? destino.nome : bancoDito;
+    if (!nomeDestino) { await enviarTexto(phone, textoContaNaoAchada(data.destino, d.duvida, carteiras)); return; }
+    if (destino && destino.id === origem.id) {
+      await enviarTexto(phone, `⚠️ A saída e a entrada são a mesma conta (*${nomeOrigem}*). Diga as duas com o nome completo.`);
       return;
     }
 
     // cheque_especial (migration 094): permite ir negativo até esse teto.
-    // Select tolerante (coluna pode não existir ainda → refaz sem ela).
-    let { data: origem, error: origemErr } = await supabase.from('wallets')
-      .select('id, saldo, moeda, cheque_especial, of_conta_id').eq('grupo_id', grupoId).ilike('nome', nomeOrigem).single();
-    if (origemErr) {
-      ({ data: origem } = await supabase.from('wallets')
-        .select('id, saldo, moeda, of_conta_id').eq('grupo_id', grupoId).ilike('nome', nomeOrigem).single());
-    }
-
-    if (!origem) {
-      await enviarTexto(phone, `❌ Conta *${nomeOrigem}* não encontrada.`);
-      return;
-    }
     const disponivel = (origem.saldo || 0) + Math.abs(Number(origem.cheque_especial) || 0);
     if (disponivel < valor) {
       await enviarTexto(phone, `⚠️ Saldo insuficiente em *${nomeOrigem}*. Disponível: ${fmtMoeda(disponivel, origem.moeda || base)}`);
@@ -424,17 +430,20 @@ module.exports = async function handleWallets(data, ctx) {
     await moverSaldo(origem, -valor);
 
     // Credita destino (cria se não existir)
-    const { data: destino } = await supabase.from('wallets')
-      .select('id, saldo, of_conta_id').eq('grupo_id', grupoId).ilike('nome', nomeDestino).single();
-
     if (destino) {
       await moverSaldo(destino, valor);
     } else {
-      const { data: novoDest } = await supabase.from('wallets').insert({
+      const { data: novoDest, error: eDest } = await supabase.from('wallets').insert({
         grupo_id: grupoId, nome: nomeDestino,
         tipo: nomeDestino.includes('Crédito') ? 'Crédito' : 'Corrente',
         saldo: valor
       }).select('id').single();
+      if (eDest) {
+        // Sem destino não há transferência: devolve o que saiu da origem.
+        await gravarSaldo(origem, origem.saldo);
+        await enviarTexto(phone, `❌ Não consegui criar a conta *${nomeDestino}*. Nada foi transferido.`);
+        return;
+      }
       if (novoDest?.id && user?.id) {
         await supabase.from('wallets').update({ criado_por: user.id }).eq('id', novoDest.id);
       }
@@ -442,7 +451,7 @@ module.exports = async function handleWallets(data, ctx) {
 
     // Grava no histórico (transferencia=true → fora dos relatórios de gasto).
     const { registrarTransferencia } = require('../services/contaDebito');
-    await registrarTransferencia({ grupoId, origemNome: nomeOrigem, destinoNome: nomeDestino, valor })
+    await registrarTransferencia({ grupoId, origemNome: nomeOrigem, destinoNome: nomeDestino, valor, userId: user?.id })
       .catch(() => {});
 
     await enviarTexto(phone,

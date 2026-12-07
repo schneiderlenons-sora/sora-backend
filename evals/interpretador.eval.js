@@ -362,7 +362,14 @@ const CASOS = [
   { msg: 'Relatório da fatura do mercado pago credito do mês de outubro', expect: { acao: 'fatura_cartao', termo: 'mercado pago', competencia: compDoMes('outubro') } },
   { msg: 'fatura do nubank',                  expect: { acao: 'fatura_cartao', termo: 'nubank', competencia: null } },
   { msg: 'quanto está a fatura do inter',     expect: { acao: 'fatura_cartao', termo: 'inter' } },
-  { msg: 'extrato do cartão c6',              expect: { acao: 'fatura_cartao', termo: 'c6' } },
+  { msg: 'extrato do cartão c6',              expect: (r) => r?.acao === 'fatura_cartao' && r.termo === 'c6' && !r.extratoConta },
+  // "extrato" sozinho é da CONTA (relato do Tiago, dez/2026); fatura nunca é.
+  { msg: 'extrato c6',                        expect: (r) => r?.acao === 'fatura_cartao' && r.extratoConta === true },
+  { msg: 'extrato do nubank empresa',         expect: (r) => r?.extratoConta === true && r.termo === 'nubank empresa' },
+  { msg: 'extrato do c6 crédito',             expect: (r) => r?.acao === 'fatura_cartao' && !r.extratoConta },
+  { msg: 'fatura do c6',                      expect: (r) => r?.acao === 'fatura_cartao' && !r.extratoConta },
+  { msg: 'transferir 50 do nubank empresa pro c6', expect: { acao: 'transferir', valor: 50, origem: 'nubank empresa', destino: 'c6' } },
+  { msg: 'transferir 50 da caixa para o inter', expect: { acao: 'transferir', valor: 50, origem: 'caixa', destino: 'inter' } },
   { msg: 'me mostra a fatura do nubank do mês passado', expect: { acao: 'fatura_cartao', termo: 'nubank', competencia: compRel(-1) } },
   { msg: 'fatura do nubank do mês que vem',   expect: { acao: 'fatura_cartao', termo: 'nubank', competencia: compRel(1) } },
 

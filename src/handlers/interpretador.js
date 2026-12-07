@@ -872,7 +872,7 @@ function interpretarRapido(message) {
     return { acao: 'alterar_saldo', nome: m[1].trim(), valor: parseValor(m[2]) };
 
   // "transferir 200 do nubank pro inter"  ← bug corrigido
-  if ((m = msg.match(/transferir\s+(\d[\d.,]*)\s+do\s+(.+?)\s+(?:pro|para|pra)\s+(.+)/i)))
+  if ((m = msg.match(/transferir\s+(\d[\d.,]*)\s+d[oa]\s+(.+?)\s+(?:pro|para|pra)\s+(?:[oa]\s+)?(.+)/i)))
     return { acao: 'transferir', valor: parseValor(m[1]), origem: m[2].trim(), destino: m[3].trim() };
 
   // --- REFEIÇÃO (nutrição/macros) → roteia pro Grow/Saúde ---
@@ -1065,7 +1065,9 @@ function interpretarRapido(message) {
 
   if (/\bfatura\b|\bextrato\b/i.test(msg) && !/\bfaturamento\b/i.test(msg) && !configurandoData) {
     const termo = termoDoCartao(msg);
-    if (termo) return { acao: 'fatura_cartao', termo, competencia: competenciaPedida(msg) };
+    // "extrato" sem falar em fatura nem cartão é da CONTA (handlers/extratoConta.js).
+    const extratoConta = !/\bfaturas?\b|\bcart(?:ao|ão|oes|ões)(?![a-zà-ú])|\bcr[eé]dito\b/i.test(msg);
+    if (termo) return { acao: 'fatura_cartao', termo, competencia: competenciaPedida(msg), ...(extratoConta ? { extratoConta } : {}) };
   }
 
   // --- COMANDOS SIMPLES ---

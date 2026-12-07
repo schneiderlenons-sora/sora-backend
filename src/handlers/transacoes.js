@@ -744,6 +744,12 @@ module.exports = async function handleTransacoes(data, ctx) {
       return;
     }
 
+    // Transferência mexe em duas contas: trocar uma ponta aqui erraria o saldo.
+    if (tx.tipo === 'Transferência') {
+      await enviarTexto(phone, `🔁 Sua última movimentação foi uma transferência (*${tx.observacao}*). Para corrigir, mande *excluir transação ${tx.id_curto}* e transfira de novo.`);
+      return;
+    }
+
     // Se já está na carteira certa, só responde
     if ((tx.carteira_nome || '').toLowerCase() === novaCarteira.toLowerCase()) {
       await enviarTexto(phone, `ℹ️ Essa transação já está em *${tx.carteira_nome}*.`);
@@ -829,9 +835,11 @@ module.exports = async function handleTransacoes(data, ctx) {
       return;
     }
 
-    // Reverte o saldo da carteira
+    // Reverte o saldo da carteira (transferência: das DUAS contas)
+    const ehTransf = tx.tipo === 'Transferência';
+    if (ehTransf) await require('../services/transferenciaConta').aplicarNosSaldos(grupoId, tx, null);
     const mult = tx.tipo === 'Gasto' ? 1 : -1;
-    const { data: wallet } = await supabase
+    const { data: wallet } = ehTransf ? { data: null } : await supabase
       .from('wallets').select('id, saldo, of_conta_id')
       .eq('grupo_id', grupoId).ilike('nome', tx.carteira_nome).single();
 

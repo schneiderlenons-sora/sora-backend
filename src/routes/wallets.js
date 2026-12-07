@@ -400,6 +400,11 @@ router.put('/:id', auth, exigirPermissao('admin', 'escrita'), async (req, res) =
       }
       movidas = count || 0;
 
+      // A rota "A → B" das transferências guarda o nome das duas contas.
+      try {
+        await require('../services/transferenciaConta').renomearNasTransferencias(grupoId, atual.nome, nomeNovo);
+      } catch (e) { console.warn('[wallets] rota das transferências:', e.message); }
+
       // Recorrências apontam por nome também. Tolerante: falhar aqui não
       // justifica desfazer o rename (o histórico, que é o caro, já foi).
       try {
@@ -852,7 +857,7 @@ router.delete('/:id', auth, async (req, res) => {
         .select('valor, tipo').eq('grupo_id', grupoId).ilike('carteira_nome', wallet.nome);
       await supabase.from('transacoes').update({ carteira_nome: destino.nome })
         .eq('grupo_id', grupoId).ilike('carteira_nome', wallet.nome);
-      const delta = (txs || []).reduce((s, t) => s + (t.valor || 0) * (t.tipo === 'Gasto' ? -1 : 1), 0);
+      const delta = (txs || []).reduce((s, t) => s + (t.valor || 0) * (t.tipo === 'Gasto' || t.tipo === 'Transferência' ? -1 : 1), 0);
       await supabase.from('wallets').update({ saldo: (destino.saldo || 0) + delta }).eq('id', destino.id);
     } else if (total > 0 && acao === 'excluir') {
       await supabase.from('transacoes').delete()

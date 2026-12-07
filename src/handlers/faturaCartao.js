@@ -53,18 +53,40 @@ async function acharCartao(grupoId, termo, cartoes) {
 module.exports = async function handleFaturaCartao(data, ctx) {
   const { phone, grupoId } = ctx;
 
+  let contas = [];
+  if (data.extratoConta) {
+    const { carteiraDoExtrato, enviarExtrato } = require('./extratoConta');
+    const { data: carteiras, error } = await supabase.from('wallets').select('*').eq('grupo_id', grupoId).order('nome');
+    if (error) throw error;
+    const ativas = (carteiras || []).filter((w) => !w.arquivada);
+    const conta = await carteiraDoExtrato({ grupoId, termo: data.termo, mensagem: ctx.mensagem, carteiras: ativas });
+    if (conta && conta.tipo !== 'Crédito') {
+      await enviarExtrato({ phone, grupoId, conta, carteiras: carteiras || [], competencia: data.competencia });
+      return;
+    }
+    if (conta) data = { ...data, termo: conta.nome };
+    contas = ativas.filter((w) => w.tipo !== 'Crédito');
+  }
+
   const { data: cartoes } = await supabase.from('wallets')
     .select('id, nome, tipo, moeda, limite, dia_fechamento, dia_vencimento, fechamento_dia_proxima, saldo, of_conta_id, of_limite_usado')
     .eq('grupo_id', grupoId).eq('tipo', 'Crédito').order('nome');
 
-  if (!cartoes?.length) {
+  if (!cartoes?.length && !contas.length) {
     await enviarTexto(phone,
       '💳 Você ainda não tem cartão de crédito cadastrado.\n\n'
       + 'Pra criar: *cartão nubank limite 5000 fecha 5 vence 15*');
     return;
   }
 
-  const cartao = await acharCartao(grupoId, data.termo, cartoes);
+  const cartao = cartoes?.length ? await acharCartao(grupoId, data.termo, cartoes) : null;
+  if (!cartao && contas.length) {
+    await enviarTexto(phone,
+      `🤔 De qual conta você quer o extrato?\n\n🏦 *Contas:*\n${contas.map((c) => `• ${c.nome}`).join('\n')}`
+      + (cartoes?.length ? `\n\n💳 *Cartões:*\n${cartoes.map((c) => `• ${c.nome}`).join('\n')}` : '')
+      + `\n\nEx.: *extrato ${contas[0].nome.toLowerCase()}*`);
+    return;
+  }
   if (!cartao) {
     const lista = cartoes.map((c) => `• ${c.nome}`).join('\n');
     await enviarTexto(phone,

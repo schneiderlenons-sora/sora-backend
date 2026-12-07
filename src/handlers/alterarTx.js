@@ -119,6 +119,13 @@ async function alterarTx({ phone, grupoId, data, resolverCarteiraReal }) {
     return;
   }
 
+  // Transferência entre contas: pelo zap só se muda a DATA. Valor e conta mexem
+  // em dois saldos, e a descrição guarda a rota que acha o destino.
+  if (tx.tipo === 'Transferência' && pedidas.some((c) => c !== 'data')) {
+    await enviarTexto(phone, `🔁 *${tx.id_curto}* é uma transferência (*${tx.observacao}*). Para corrigir, mande *excluir transação ${tx.id_curto}* e transfira de novo.`);
+    return;
+  }
+
   // ── 3. A CONTA CITADA PRECISA SER REAL ────────────────────────────────────
   const mudancas = { ...data.mudancas };
   if (mudancas.conta) {
