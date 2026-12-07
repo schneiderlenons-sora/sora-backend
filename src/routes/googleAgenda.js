@@ -63,6 +63,13 @@ router.put('/opcoes', auth, exigir, async (req, res) => {
   } catch { res.status(500).json({ erro: 'Não consegui salvar. Tente de novo.' }); }
 });
 
+// O que está no Google agora, só da própria pessoa logada (suporte e teste).
+router.get('/conferir', auth, async (req, res) => {
+  try {
+    res.json({ eventos: await G.conferir(req.authUser.id) });
+  } catch (e) { res.status(502).json({ erro: ERRO, motivo: e.motivo || null }); }
+});
+
 // Sem `exigir`: quem conectou sempre pode desconectar.
 router.delete('/', auth, async (req, res) => {
   try {

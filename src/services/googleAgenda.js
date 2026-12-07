@@ -230,6 +230,27 @@ async function desconectar(userId, apagarCalendario, db = banco()) {
   return { apagado };
 }
 
+/** O que está DE VERDADE no calendário "Sora" (suporte e teste). Só leitura. */
+async function conferir(userId, db = banco()) {
+  const { data: con, error } = await db.from(TABELA).select('refresh_token, calendario_id').eq('user_id', userId).maybeSingle();
+  if (error) throw new Error(error.message);
+  if (!con) return null;
+  const g = api(await tokenDeAcesso(con.refresh_token));
+  const eventos = [];
+  let pagina = '';
+  do {
+    const r = await g('GET', `${cal(con.calendario_id)}/events?maxResults=2500${pagina && `&pageToken=${encodeURIComponent(pagina)}`}`);
+    for (const e of r.items || []) {
+      eventos.push({
+        titulo: e.summary, inicio: e.start?.dateTime || e.start?.date, fim: e.end?.dateTime || e.end?.date,
+        repete: e.recurrence?.[0] || null, avisos: (e.reminders?.overrides || []).map((x) => x.minutes),
+      });
+    }
+    pagina = r.nextPageToken || '';
+  } while (pagina);
+  return eventos;
+}
+
 // ── Leitura ESTRITA ──────────────────────────────────────────────────
 // ⚠️ NUNCA trocar por montarFeed: ele engole erro e devolve lista vazia, e
 // aqui "vazio" quer dizer "apague do Google". Erro tem de PARAR a sincronização.
@@ -388,5 +409,5 @@ async function sincronizarPendentes({ db = banco(), limite = 12 } = {}) {
 
 module.exports = {
   ESCOPO, configurado, liberadoPara, cifrar, decifrar, criarState, lerState, urlDeConexao,
-  concluirConexao, desconectar, sincronizar, sincronizarPendentes, temAgenda,
+  concluirConexao, desconectar, conferir, sincronizar, sincronizarPendentes, temAgenda,
 };
