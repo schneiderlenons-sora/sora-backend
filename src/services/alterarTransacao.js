@@ -54,9 +54,12 @@ function valorNativo(t) {
  *
  * ⚠️ PENDENTE PESA ZERO. Gasto não pago ainda não saiu da conta — por isso
  * mudar o valor de um pendente não pode mexer em saldo nenhum.
+ *
+ * ⚠️ IMPORTADO FORA DO SALDO TAMBÉM (migration 215): a importação não somou,
+ * então excluir ou editar não pode estornar.
  */
 function efeitoNoSaldo(t) {
-  if (!t || !t.pago) return 0;
+  if (!t || !t.pago || t.fora_do_saldo === true) return 0;
   return (t.tipo === 'Gasto' ? -1 : 1) * valorNativo(t);
 }
 

@@ -756,7 +756,8 @@ module.exports = async function handleTransacoes(data, ctx) {
       return;
     }
 
-    const mult = tx.tipo === 'Gasto' ? -1 : 1;
+    // Importado que não entrou no saldo (215) troca de conta sem mexer nele.
+    const mult = tx.fora_do_saldo === true ? 0 : tx.tipo === 'Gasto' ? -1 : 1;
 
     // Reverte saldo da carteira antiga
     const { data: walletAntiga } = await supabase
@@ -839,7 +840,7 @@ module.exports = async function handleTransacoes(data, ctx) {
     const ehTransf = tx.tipo === 'Transferência';
     if (ehTransf) await require('../services/transferenciaConta').aplicarNosSaldos(grupoId, tx, null);
     const mult = tx.tipo === 'Gasto' ? 1 : -1;
-    const { data: wallet } = ehTransf ? { data: null } : await supabase
+    const { data: wallet } = ehTransf || tx.fora_do_saldo === true ? { data: null } : await supabase
       .from('wallets').select('id, saldo, of_conta_id')
       .eq('grupo_id', grupoId).ilike('nome', tx.carteira_nome).single();
 
@@ -860,7 +861,7 @@ module.exports = async function handleTransacoes(data, ctx) {
       } catch { /* tolerante */ }
     }
 
-    await enviarTexto(phone, `🗑️ Transação *${tx.id_curto}* removida. Saldo ajustado.`);
+    await enviarTexto(phone, `🗑️ Transação *${tx.id_curto}* removida.${tx.fora_do_saldo === true ? ' O saldo não muda: ela veio de uma importação que não tinha somado nele.' : ' Saldo ajustado.'}`);
     return;
   }
 

@@ -484,6 +484,10 @@ router.get('/:phone', auth, async (req, res) => {
       .order('data', { ascending: false })
       .range(Number(offset), Number(offset) + Number(limit) - 1);
 
+    // Ler TUDO em páginas (exportar CSV): centenas de linhas têm a mesma data, e
+    // sem desempate uma delas podia cair entre duas páginas e sumir.
+    if (req.query.estavel === '1') query = query.order('id');
+
     // Fatura do emissor (Open Finance, migration 101): filtro EXCLUSIVO com o
     // mês — a parcela é lançada com a data da COMPRA, então buscá-la por mês
     // não a acharia na fatura em que ela realmente é cobrada.
@@ -822,7 +826,7 @@ router.post('/bulk', auth, exigirPermissao('admin', 'escrita'), async (req, res)
     // Guardrail anti-conta-fantasma: casa cada carteira_nome com uma wallet REAL
     // do grupo; se não existir, cai em 'Dinheiro'. Evita gravar conta que não
     // existe (cliente antigo/bug), que sumia com o dinheiro em conta nenhuma.
-    const { data: walletsGrupo } = await supabase.from('wallets').select('nome').eq('grupo_id', req.grupoId);
+    const { data: walletsGrupo } = await supabase.from('wallets').select('id, nome, tipo, saldo, of_conta_id').eq('grupo_id', req.grupoId);
     const nomesReais = new Map((walletsGrupo || []).map(w => [normNome(w.nome), w.nome]));
     const reconciliarConta = (cn) => {
       const k = normNome(cn);
@@ -846,6 +850,15 @@ router.post('/bulk', auth, exigirPermissao('admin', 'escrita'), async (req, res)
         fitid:         t.fitid || null,
       }));
 
+    const { moverImportadas, efeitoDoLote } = require('../services/importacaoExtrato');
+    const { moverSaldo } = require('../services/saldoCarteira');
+    const somarNoSaldo = async (linhas) => {
+      for (const { carteira, delta } of efeitoDoLote(linhas, walletsGrupo)) {
+        await moverSaldo(carteira, delta);
+        carteira.saldo = (Number(carteira.saldo) || 0) + delta;   // o lote pode passar aqui duas vezes
+      }
+    };
+
     // Já importadas noutra conta → pra conta escolhida agora. Só pra carteira que
     // EXISTE no grupo: o `reconciliarConta` cairia em 'Dinheiro' e moveria tudo
     // pra uma conta que a pessoa nem escolheu.
@@ -853,8 +866,15 @@ router.post('/bulk', auth, exigirPermissao('admin', 'escrita'), async (req, res)
     if (moverFitids.length) {
       const destino = nomesReais.get(normNome(req.body?.carteira_destino || transacoes[0]?.carteira_nome));
       if (destino) {
-        const { moverImportadas } = require('../services/importacaoExtrato');
+        // As que somaram no saldo levam o valor junto. Sem a 215 a coluna não
+        // existe, a leitura falha e nada é ajustado (como sempre foi).
+        const { data: somadas } = await supabase.from('transacoes').select('tipo, valor, pago, carteira_nome')
+          .eq('grupo_id', req.grupoId).in('fitid', moverFitids).is('of_tx_id', null).is('fora_do_saldo', null).neq('carteira_nome', destino);
         ({ movidas } = await moverImportadas(supabase, { grupoId: req.grupoId, fitids: moverFitids, destino }));
+        await somarNoSaldo([
+          ...(somadas || []).map((t) => ({ ...t, tipo: t.tipo === 'Gasto' ? 'Recebimento' : 'Gasto' })),
+          ...(somadas || []).map((t) => ({ ...t, carteira_nome: destino })),
+        ]);
       }
     }
 
@@ -868,10 +888,18 @@ router.post('/bulk', auth, exigirPermissao('admin', 'escrita'), async (req, res)
       await aplicarRegrasEmLote(req.grupoId, rows);
     } catch { /* migration 104 pendente */ }
 
-    // Não mexe no saldo: o extrato do banco já reflete essas transações; o
-    // saldo da conta é informado/ajustado separadamente pelo usuário.
-    const { data, error } = await supabase.from('transacoes').insert(rows).select('id');
+    // Padrão: NÃO mexe no saldo (a pessoa informou o saldo de hoje, que já
+    // reflete o extrato) e marca a linha, pra excluir também não mexer (215).
+    // `somar_saldo`: o saldo cadastrado era o de ANTES do extrato, então
+    // saldo + entradas − saídas. Só o que entrou agora: repetido não soma.
+    const somar = req.body?.somar_saldo === true;
+    let { data, error } = await supabase.from('transacoes')
+      .insert(somar ? rows : rows.map((r) => ({ ...r, fora_do_saldo: true }))).select('id');
+    if (error && !somar && /fora_do_saldo/i.test(error.message || '')) {
+      ({ data, error } = await supabase.from('transacoes').insert(rows).select('id'));
+    }
     if (error) throw error;
+    if (somar) await somarNoSaldo(rows);
 
     // Importar extrato costuma ser o que ESTOURA o limite do mês. Uma chamada
     // só depois do lote (a dedup do serviço garante um aviso por limite por mês).
@@ -1336,7 +1364,7 @@ router.delete('/:id', auth, exigirPermissao('admin', 'escrita'), async (req, res
 
     // Reverte o saldo de cada alvo PAGO (por carteira).
     for (const t of alvos) {
-      if (!t.pago) continue;
+      if (!t.pago || t.fora_do_saldo === true) continue;   // importado que nunca somou (215)
       // Transferência entre contas mexeu em DUAS: desfaz as duas pontas.
       if (transfConta.ehTransferenciaDeContas(t)) { await transfConta.aplicarNosSaldos(req.grupoId, t, null); continue; }
       const mult = t.tipo === 'Gasto' ? 1 : -1;

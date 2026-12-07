@@ -23,6 +23,9 @@
 const MAX = 1000;
 
 /**
+ * Importado que SOMOU no saldo (`fora_do_saldo` diferente de true) leva o valor
+ * junto: a rota ajusta com `efeitoDoLote`.
+ *
  * @param {object} db  cliente do Supabase (ou falso)
  * @param {{ grupoId: string, fitids: string[], destino: string }} p
  *   `destino` é o NOME de uma carteira que JÁ EXISTE no grupo (quem chama confere).
@@ -45,4 +48,20 @@ async function moverImportadas(db, { grupoId, fitids, destino }) {
   return { movidas: (data || []).length };
 }
 
-module.exports = { moverImportadas, MAX };
+/**
+ * "Somar ao saldo da conta" (Tiago, dez/2026): quanto o lote muda cada carteira.
+ * Cartão fica de fora (a fatura sai das compras, não do saldo) e conta do Open
+ * Finance também (o saldo é do banco).
+ */
+function efeitoDoLote(rows, carteiras) {
+  return (carteiras || [])
+    .filter((w) => w.tipo !== 'Crédito' && !w.of_conta_id)
+    .map((carteira) => ({
+      carteira,
+      delta: (rows || []).filter((r) => r.pago && r.carteira_nome === carteira.nome)
+        .reduce((s, r) => s + (r.tipo === 'Gasto' ? -1 : 1) * Math.round(Number(r.valor) * 100), 0) / 100,
+    }))
+    .filter((x) => x.delta);
+}
+
+module.exports = { moverImportadas, efeitoDoLote, MAX };

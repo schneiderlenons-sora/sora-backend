@@ -52,6 +52,7 @@ const CHAVES_DE_ORIGEM = ['of_tx_id', 'fitid', 'pluggy_tx_id', 'pluggy_card', 'o
 
 /** Campos copiados IGUAIS em todas as partes (o que define "a mesma compra"). */
 const HERDADOS = [
+  'fora_do_saldo',   // importado que não entrou no saldo (migration 215)
   'grupo_id', 'criado_por', 'tipo', 'carteira_nome', 'data', 'pago',
   'transferencia', 'recorrente', 'vencimento',
   'of_bill_id', 'of_bill_post_date', 'ignorar_em',
