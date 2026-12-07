@@ -497,7 +497,9 @@ router.post('/projetos', auth, requireGrow, async (req, res) => {
 
 router.delete('/projetos/:id', auth, requireGrow, async (req, res) => {
   try {
-    await supabase.from('projetos').delete().eq('id', req.params.id);
+    // Só o dono apaga (antes apagava por id puro). Tarefas ficam, sem projeto (set null).
+    const { error } = await supabase.from('projetos').delete().eq('id', req.params.id).eq('user_id', req.userRow.id);
+    if (error) return res.status(500).json({ erro: error.message });
     res.json({ ok: true });
   } catch (err) { res.status(500).json({ erro: err.message }); }
 });
