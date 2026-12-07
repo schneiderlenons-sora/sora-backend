@@ -128,6 +128,8 @@
     "eval:categorias-negocio": "node evals/categoriasNegocio.eval.js",
     "eval:categorias-negocio-rota": "node evals/categoriasNegocioRota.eval.js",
     "eval:peso": "node evals/pesoRegistro.eval.js",
+    "eval:ciclo-menstrual": "node evals/cicloMenstrual.eval.js",
+    "eval:saude-diario": "node evals/saudeDiario.eval.js",
     "eval:fatura-atrasada": "node evals/faturaAtrasada.eval.js",
     "eval:ia-conectada": "node evals/iaConectada.eval.js",
     "eval:importacao-extrato": "node evals/importacaoExtrato.eval.js",

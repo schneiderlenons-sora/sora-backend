@@ -748,22 +748,7 @@ router.post('/vacinas', auth, requireGrow, async (req, res) => {
   } catch (e) { res.status(500).json({ erro: e.message }); }
 });
 
-router.get('/ciclo/:phone', auth, requireGrow, async (req, res) => {
-  try {
-    const { data } = await supabase.from('ciclo_menstrual').select('*').eq('user_id', req._user.id).order('data_inicio', { ascending: false }).limit(24);
-    res.json(data || []);
-  } catch (e) { res.status(500).json({ erro: e.message }); }
-});
-
-router.post('/ciclo', auth, requireGrow, async (req, res) => {
-  try {
-    const u = req._user;
-    const payload = { ...req.body, grupo_id: u.grupo_ativo, user_id: u.id };
-    delete payload.phone;
-    const { data, error } = await supabase.from('ciclo_menstrual').insert(payload).select().single();
-    if (error) throw error;
-    res.json(data);
-  } catch (e) { res.status(500).json({ erro: e.message }); }
-});
+// Ciclo menstrual, diário de sintomas e cuidados periódicos (migration 216).
+router.use(auth, requireGrow, require('./saudeDiario'));
 
 module.exports = router;

@@ -483,6 +483,9 @@ async function processarMensagem({ phone, mensagem, imageUrl, legendaImg, docInf
       const ctxG = { phone, grupoId: user.grupo_ativo, user, mensagem };
       if (await require('../handlers/grow').capturaRapida(mensagem, ctxG)) return;
     }
+    // Ciclo menstrual e sintomas (frases estritas): ANTES do interpretador, da IA
+    // e de qualquer log da mensagem — é dado íntimo (handlers/saudeDiario.js).
+    if (!data && temAcessoGrow(user) && await require('../handlers/saudeDiario')(mensagem, { phone, user })) return;
     if (!data) data = interpretarRapido(mensagem); // tenta regex primeiro (grátis)
     TR(`rapido:${data?.acao || 'NULL'}`);
 

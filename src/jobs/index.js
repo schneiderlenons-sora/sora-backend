@@ -2584,6 +2584,24 @@ cron.schedule('7,22,37,52 * * * *', async () => {
 console.log('   • A cada 15 min — conta fixa dividida com outra pessoa');
 
 // ─────────────────────────────────────────────────────────────────
+// JOB 1Y — A cada 15 min (9h às 20h de SP): LEMBRETES DA SAÚDE (migration 216)
+// Ciclo menstrual (opt-in, texto discreto) e cuidados periódicos. Regra e trava
+// contra duplicar em services/saudeLembretes.js. Sem a 216 não faz nada.
+// ─────────────────────────────────────────────────────────────────
+let saudeRodando = false;
+cron.schedule('*/15 * * * *', async () => {
+  const sp = agoraSP();
+  if (saudeRodando || sp.minutos < 9 * 60 || sp.minutos >= 20 * 60) return;
+  saudeRodando = true;
+  try {
+    const r = await require('../services/saudeLembretes').processarSaude({
+      supabase, hoje: sp.dataStr, avisosLigados, briefingLigado, enviar: lembreteDetalhado,
+    });
+    if (r.ciclo || r.cuidados) console.log(`🩺 Lembretes da Saúde: ${r.ciclo} de ciclo, ${r.cuidados} de cuidados`);
+  } catch (e) { console.error('[saude] job:', e.message); } finally { saudeRodando = false; }
+});
+
+// ─────────────────────────────────────────────────────────────────
 // JOB 1X — A cada minuto: GOOGLE AGENDA (migration 214), Sora → Google.
 // Só quem conectou e teve mudança na agenda (gatilhos do banco). Sem as
 // variáveis do Google ou sem a 214, não faz nada. Ver services/googleAgenda.js.

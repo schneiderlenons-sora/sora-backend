@@ -173,4 +173,15 @@ async function urlAssinada(path, segundos = 600) {
   return data?.signedUrl || null;
 }
 
-module.exports = { salvarArquivoDrive, buscarArquivosDrive, urlAssinada, intentoBuscaArquivo };
+/** Arquivo que o painel JÁ subiu (URL assinada): vira item do Drive, na pasta dada. */
+async function guardarNoDrive({ userId, path, nome, pasta, icone }) {
+  if (!String(path || '').startsWith(`${userId}/`) || String(path).includes('..')) throw new Error('Arquivo inválido.');
+  const quadroId = await acharOuCriarQuadro(userId, pasta, '#10b981', icone);
+  const secao = await acharOuCriarSecao(userId, quadroId, 'Arquivos', '📄');
+  const { error } = await supabase.from('dados_itens').insert({
+    user_id: userId, secao_id: secao.id, tipo: 'arquivo', titulo: null, arquivo_url: path, arquivo_nome: nome,
+  });
+  if (error) throw new Error(error.message);
+}
+
+module.exports = { guardarNoDrive, salvarArquivoDrive, buscarArquivosDrive, urlAssinada, intentoBuscaArquivo };

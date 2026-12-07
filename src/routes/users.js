@@ -226,6 +226,13 @@ router.post('/resetar', auth, async (req, res) => {
     });
     if (error) return res.status(500).json({ erro: `Falha ao resetar: ${error.message}` });
 
+    // Ciclo, sintomas e cuidados (migration 216) não estão na função da 093.
+    if (grow) {
+      const r = await supabase.rpc('apagar_saude_intima', { p_user_id: user_id, p_tudo: true });
+      // PGRST202 = a função ainda não existe (216 não rodada): não há o que apagar.
+      if (r.error && r.error.code !== 'PGRST202') return res.status(500).json({ erro: `Falha ao apagar a Saúde: ${r.error.message}` });
+    }
+
     res.json({ ok: true, resetado: { financas, negocios, grow, colecoes } });
   } catch (err) {
     console.error('[/api/user/resetar] erro:', err);

@@ -99,6 +99,18 @@ async function montarFeed(grupoId, deStr, ateStr, opts = {}) {
     }
   } catch {} return eventos; });
 
+  // 2B. Cuidados periódicos da Saúde (migration 216) — pessoais, sempre por
+  //     pessoa. ⚠️ O CICLO MENSTRUAL NUNCA ENTRA AQUI: a Agenda vai pro
+  //     briefing do WhatsApp e pros widgets.
+  if (userId) fontes.push(async () => { const eventos = []; try {
+    const { data } = await supabase.from('cuidados_saude').select('id, nome, proxima_data')
+      .eq('user_id', userId).gte('proxima_data', deStr).lte('proxima_data', ateStr);
+    for (const c of data || []) {
+      eventos.push({ id: `cuid-${c.id}`, source: 'consulta', titulo: `Saúde: ${c.nome}`, data: String(c.proxima_data).slice(0, 10),
+        hora: null, cor: '#0d9488', deeplink: '/grow/saude/cuidados', editavel: false });
+    }
+  } catch {} return eventos; });
+
   // 3. Recorrências (contas e receitas fixas) — FORA do briefing: elas são
   //    lançadas automaticamente (JOB 1A) e já mandam a confirmação; listá-las no
   //    briefing como "agenda de hoje" duplicava a mesma info. Seguem na agenda
