@@ -60,6 +60,7 @@ function criarBanco(inicial, { semTabela = [] } = {}) {
       delete() { modo = 'delete'; return api; },
       eq(c, v) { filtros.push((r) => r[c] === v); return api; },
       is(c, v) { filtros.push((r) => (r[c] ?? null) === v); return api; },
+      not(c, op, v) { filtros.push((r) => (r[c] ?? null) !== v); return api; },
       in(c, arr) { const s = new Set(arr); filtros.push((r) => s.has(r[c])); return api; },
       or(expr) { filtros.push(filtroOr(expr)); return api; },
       gte(c, v) { filtros.push((r) => String(r[c]) >= String(v)); return api; },
