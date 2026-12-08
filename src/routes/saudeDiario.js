@@ -11,6 +11,7 @@ const express = require('express');
 const supabase = require('../db/supabase');
 const C = require('../services/ciclo');
 const D = require('../services/saudeDiario');
+const P = require('../services/pressao');
 const { hojeSP } = require('../services/pesoRegistro');
 
 const router = express.Router();
@@ -146,6 +147,26 @@ router.delete('/sintomas/:id', rota(async (dono, req) => {
   return { ok: true };
 }));
 
+// ── PRESSÃO ARTERIAL (migration 218) ────────────────────────────────
+async function lerPressao(dono) {
+  return P.analisar(ok(await supabase.from('pressao_registros').select('id, data, hora, sistolica, diastolica, pulso, observacao').eq('user_id', dono)
+    .order('data', { ascending: false }).order('hora', { ascending: false, nullsFirst: false }).order('created_at', { ascending: false }).limit(1000)));
+}
+const medida = (req) => { const v = P.validarPressao(req.body); if (v.erro) throw new ErroCliente(v.erro); return v.linha; };
+router.get('/pressao', rota(lerPressao));
+router.post('/pressao', rota(async (dono, req) => {
+  ok(await supabase.from('pressao_registros').insert({ user_id: dono, ...medida(req) }));
+  return lerPressao(dono);
+}));
+router.put('/pressao/:id', rota(async (dono, req) => {
+  exigir(ok(await supabase.from('pressao_registros').update(medida(req)).eq('id', idDe(req)).eq('user_id', dono).select('id').maybeSingle()));
+  return lerPressao(dono);
+}));
+router.delete('/pressao/:id', rota(async (dono, req) => {
+  ok(await supabase.from('pressao_registros').delete().eq('id', idDe(req)).eq('user_id', dono));
+  return lerPressao(dono);
+}));
+
 // ── CUIDADOS PERIÓDICOS ─────────────────────────────────────────────
 async function lerCuidados(dono) {
   const [cuidados, registros] = (await Promise.all([
@@ -207,3 +228,4 @@ router.delete('/cuidados/registros/:id', rota(async (dono, req) => {
 module.exports = router;
 module.exports.lerCiclo = lerCiclo;
 module.exports.periodosDe = periodosDe;
+module.exports.lerPressao = lerPressao;

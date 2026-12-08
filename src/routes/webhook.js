@@ -209,7 +209,8 @@ router.post('/', async (req, res) => {
         }
       } catch {}
       mensagem = await transcreverAudio(audio.audioUrl, phone, vocab);
-      console.log(`🎤 Áudio transcrito [${phone}]: "${mensagem}"`);
+      // Pressão é dado de saúde: o texto não vai pro log.
+      console.log(`🎤 Áudio transcrito [${phone}]: "${/press[aã]o/i.test(mensagem) ? '(omitido)' : mensagem}"`);
     } catch {
       await enviarTexto(phone, '🎤 Não consegui entender o áudio. Pode repetir?');
       return;
@@ -369,6 +370,10 @@ async function processarMensagem({ phone, mensagem, imageUrl, legendaImg, docInf
       console.log(`💚 [${phone}] ${emRecuperacao(user) || emRecuperacaoCadastro(user) ? 'recuperação' : 'pré-venda'} (lead sem plano): "${mensagem}"`);
       return;
     }
+
+    // Pressão arterial (frase estrita): ANTES da pergunta pendente, senão "minha
+    // pressão tá 12/8" vira resposta de "qual o valor?". E antes da IA: dado íntimo.
+    if (!imageUrl && !docInfo && await require('../handlers/saudeDiario').capturaPressao(mensagem, { phone, user })) return;
 
     // ── 2.5. Verifica se há pendente aguardando resposta ──────────
     // Se a última interação foi uma pergunta da Sora (ex.: "de qual conta?"),

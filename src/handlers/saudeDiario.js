@@ -1,5 +1,6 @@
 // ─────────────────────────────────────────────────────────────────
-// WhatsApp: CICLO ("menstruei hoje", "quando vem minha menstruação?") e
+// WhatsApp: PRESSÃO ("minha pressão tá 12/8"; roda antes da pergunta pendente),
+// CICLO ("menstruei hoje", "quando vem minha menstruação?") e
 // SINTOMAS ("estou com dor de cabeça forte", "a dor de cabeça passou").
 //
 // ⚠️ Roda ANTES do interpretador e da IA, com frases ESTRITAS: dado íntimo não
@@ -11,6 +12,7 @@ const supabase = require('../db/supabase');
 const { enviarTexto, enviarBotaoLink } = require('../services/mensageiro');
 const C = require('../services/ciclo');
 const D = require('../services/saudeDiario');
+const P = require('../services/pressao');
 const { hojeSP, dataDaFrase } = require('../services/pesoRegistro');
 
 const URL_SAUDE = 'https://www.forsora.com/grow/saude';
@@ -84,6 +86,56 @@ async function sintoma(cmd, { phone, user }) {
   return true;
 }
 
+const MUITO_ALTA = '⚠️ *Está muito acima do normal.* Sente, descanse 5 minutos e meça de novo.\n\n'
+  + `*Ligue 192 (SAMU) agora* se houver ${P.SINAIS}.\n\n`
+  + 'Sem sintomas, mas continua alta? Procure atendimento ainda hoje. Não tome remédio extra por conta própria.';
+const GESTANTE = 'Se você está grávida, procure atendimento ainda hoje.';
+const EXEMPLO = 'Me mande os dois números, por exemplo: *minha pressão tá 12 por 8*.';
+const mmhg = (r) => `${r.sistolica}/${r.diastolica}`;
+const mediaTxt = (m, n) => `Média dos últimos ${n} dias: *${mmhg(m)}* (${m.medidas} medidas).`;
+
+/** Pressão. Roda antes da pergunta pendente: "minha pressão tá 12/8" nunca é resposta a "de qual conta?". */
+async function pressao(cmd, { phone, user }) {
+  const premium = temPremium(user);
+  const dizer = async (t) => { await enviarTexto(phone, t); return true; };
+  if (cmd.tipo === 'outra_pessoa') {
+    return dizer('❤️ Não anotei, porque aqui eu guardo só a *sua* pressão.' + (cmd.faixa === 'muito_alta' ? `\n\n${MUITO_ALTA}` : ''));
+  }
+  if (cmd.tipo === 'sem_numero') {
+    return dizer(`❤️ Se puder, meça agora. ${EXEMPLO}\n\n*Ligue 192 (SAMU) agora* se houver ${P.SINAIS}.`);
+  }
+  if (cmd.tipo === 'ajuda') return dizer(`❤️ Não anotei, porque não entendi a medida. ${EXEMPLO}`);
+
+  const v = cmd.tipo === 'medida' ? P.validarPressao(cmd) : null;
+  if (v?.erro) return dizer(`❤️ Não anotei. ${v.erro}`);
+  const alta = v && P.faixaDe(v.linha.sistolica, v.linha.diastolica) === 'muito_alta';
+  if (!premium) return dizer('❤️ O registro da pressão faz parte dos planos Premium e Platinum.' + (alta ? `\n\n${MUITO_ALTA}` : ''));
+
+  try {
+    if (v) ok(await supabase.from('pressao_registros').insert({ user_id: user.id, ...v.linha }));
+  } catch (e) {
+    console.error('[pressao] whatsapp:', e.code || e.message);
+    return dizer('❤️ Não consegui anotar agora. Tente de novo em instantes.' + (alta ? `\n\n${MUITO_ALTA}` : ''));
+  }
+  // Daqui pra baixo a medida JÁ foi salva: falha na leitura não pode dizer que não anotou.
+  const regs = await require('../routes/saudeDiario').lerPressao(user.id).catch((e) => { console.error('[pressao] leitura:', e.code || e.message); return null; });
+  const link = `\n\nHistórico: ${URL_SAUDE}/pressao`;
+  if (!v) {
+    if (!regs) return dizer('❤️ Não consegui ver as suas medidas agora. Tente de novo em instantes.');
+    const [u] = regs.registros;
+    if (!u) return dizer(`❤️ Você ainda não registrou a pressão. ${EXEMPLO}`);
+    const m = regs.resumos[30];
+    return dizer(`❤️ Última medida: *${mmhg(u)}* ${quandoTxt(String(u.data).slice(0, 10), hojeSP())}${u.hora ? `, às ${String(u.hora).slice(0, 5)}` : ''}.`
+      + (m?.medidas >= 3 ? `\n${mediaTxt(m, 30)}` : '') + (regs.aviso ? '\n\nA referência em casa é abaixo de 130/80. Vale mostrar o histórico a um médico.' : '') + link);
+  }
+  const r = v.linha, faixa = P.faixaDe(r.sistolica, r.diastolica), m = regs?.resumos[30];
+  const feito = `❤️ Anotado: *${mmhg(r)}* ${quandoTxt(r.data, hojeSP())}${r.hora ? `, às ${r.hora}` : ''}${r.pulso ? `, pulso ${r.pulso}` : ''}.`;
+  if (faixa === 'muito_alta') return dizer(`${feito}\n\n${MUITO_ALTA}`);
+  const nota = faixa === 'baixa' ? '\nEstá abaixo do habitual. Para algumas pessoas é normal. Com tontura forte, desmaio ou confusão, procure atendimento.'
+    : `\n${P.ROTULO[faixa]} para medidas em casa (abaixo de 130/80).`;
+  return dizer(feito + nota + (r.sistolica >= 140 || r.diastolica >= 90 ? `\n${GESTANTE}` : '') + (m?.medidas >= 3 ? `\n${mediaTxt(m, 30)}` : '') + link);
+}
+
 /** @returns {Promise<boolean>} true = respondeu */
 module.exports = async function capturaSaudeDiario(mensagem, ctx) {
   const c = C.lerComandoCiclo(mensagem);
@@ -97,4 +149,9 @@ module.exports = async function capturaSaudeDiario(mensagem, ctx) {
     await enviarTexto(ctx.phone, '🌸 Não consegui anotar agora. Tente de novo em instantes, ou pelo painel em Saúde > Ciclo.');
     return true;
   }
+};
+
+module.exports.capturaPressao = async (mensagem, ctx) => {
+  const cmd = P.lerComandoPressao(mensagem);
+  return cmd ? pressao(cmd, ctx) : false;
 };
