@@ -224,7 +224,9 @@ router.put('/habitos/:id', auth, requireGrow, async (req, res) => {
     const allowed = ['nome','descricao','icone','cor','frequencia','dias_semana','horario_lembrete','ativo','motivo','tipo','ordem','treino_id','treino_duracao_padrao'];
     const patch = {};
     for (const k of allowed) if (k in req.body) patch[k] = req.body[k];
-    const { data } = await supabase.from('habitos').update(patch).eq('id', req.params.id).select().single();
+    const { data, error } = await supabase.from('habitos').update(patch).eq('id', req.params.id).eq('user_id', req.userRow.id).select().maybeSingle();
+    if (error) throw error;
+    if (!data) return res.status(404).json({ erro: 'Hábito não encontrado.' });
     res.json(data);
   } catch (err) { res.status(500).json({ erro: err.message }); }
 });
@@ -242,7 +244,8 @@ router.post('/habitos/reordenar', auth, requireGrow, async (req, res) => {
 
 router.delete('/habitos/:id', auth, requireGrow, async (req, res) => {
   try {
-    await supabase.from('habitos').update({ ativo: false }).eq('id', req.params.id);
+    const { error } = await supabase.from('habitos').update({ ativo: false }).eq('id', req.params.id).eq('user_id', req.userRow.id);
+    if (error) throw error;
     res.json({ ok: true });
   } catch (err) { res.status(500).json({ erro: err.message }); }
 });
@@ -251,6 +254,10 @@ router.post('/habitos/:id/toggle', auth, requireGrow, async (req, res) => {
   try {
     const { data: hoje } = req.body;
     const dataReg = data_req(hoje);
+    // Só o hábito da própria pessoa.
+    const { data: meu, error } = await supabase.from('habitos').select('id').eq('id', req.params.id).eq('user_id', req.userRow.id).maybeSingle();
+    if (error) throw error;
+    if (!meu) return res.status(404).json({ erro: 'Hábito não encontrado.' });
     const { data: existing } = await supabase.from('registros_habito')
       .select('id, concluido').eq('habito_id', req.params.id).eq('data', dataReg).maybeSingle();
     let resultado, concluido;
@@ -272,7 +279,7 @@ router.post('/habitos/:id/toggle', auth, requireGrow, async (req, res) => {
     res.json(resultado);
   } catch (err) { res.status(500).json({ erro: err.message }); }
 });
-function data_req(v) { return v && /^\d{4}-\d{2}-\d{2}$/.test(v) ? v : new Date().toISOString().slice(0, 10); }
+function data_req(v) { return v && /^\d{4}-\d{2}-\d{2}$/.test(v) ? v : humorReg.hojeSP(); }
 
 // Sync hábito → treino. Checar cria a sessão do dia (origem 'habito') com a
 // duração padrão; desmarcar remove só essa sessão auto-criada (nunca uma
@@ -873,7 +880,7 @@ router.put('/manutencoes/:id', auth, requirePremiumGrow, async (req, res) => {
 // Marca como feita hoje → recalcula a próxima e zera o dedup do lembrete
 router.post('/manutencoes/:id/feito', auth, requirePremiumGrow, async (req, res) => {
   try {
-    const hoje = new Date().toISOString().slice(0, 10);
+    const hoje = humorReg.hojeSP();
     const cfg = await growShareCfg(req.userRow.grupo_ativo);
     const { data, error } = await escopoLeitura(
       supabase.from('manutencoes')
@@ -1298,14 +1305,19 @@ function crudColecao(tabela, campos, obrigatorio, flag) {
     try {
       const patch = {};
       for (const k of campos) if (k in req.body) patch[k] = req.body[k];
-      const { data, error } = await supabase.from(tabela).update(patch).eq('id', req.params.id).select().single();
+      // ⚠️ Editar e apagar no mesmo escopo da leitura: era só `.eq('id')`, de qualquer conta.
+      const cfg = await growShareCfg(req.userRow.grupo_ativo);
+      const { data, error } = await escopoLeitura(supabase.from(tabela).update(patch).eq('id', req.params.id), req, !!cfg[flag]).select().maybeSingle();
       if (error) return res.status(500).json({ erro: error.message });
+      if (!data) return res.status(404).json({ erro: 'Item não encontrado.' });
       res.json(data);
     } catch (e) { res.status(500).json({ erro: e.message }); }
   });
   router.delete(`/${tabela}/:id`, auth, requirePremiumGrow, async (req, res) => {
     try {
-      await supabase.from(tabela).delete().eq('id', req.params.id);
+      const cfg = await growShareCfg(req.userRow.grupo_ativo);
+      const { error } = await escopoLeitura(supabase.from(tabela).delete().eq('id', req.params.id), req, !!cfg[flag]);
+      if (error) throw error;
       res.json({ ok: true });
     } catch (e) { res.status(500).json({ erro: e.message }); }
   });

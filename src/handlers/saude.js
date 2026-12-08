@@ -10,11 +10,12 @@ const pesoReg = require('../services/pesoRegistro');
 
 const norm = s => (s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').trim();
 
-async function buscarMed(grupoId, termo) {
+// ⚠️ Saúde é por PESSOA, nunca por grupo (no zap saíam os remédios e consultas do grupo todo).
+async function buscarMed(userId, termo) {
   const t = (termo || '').trim();
   if (!t) return [];
   const { data } = await supabase.from('medicamentos')
-    .select('*').eq('grupo_id', grupoId).eq('ativo', true)
+    .select('*').eq('user_id', userId).eq('ativo', true)
     .ilike('nome', `%${t}%`);
   return data || [];
 }
@@ -43,7 +44,7 @@ module.exports = async function handleSaude(mensagem, ctx) {
   // "tomei losartana" / "tomei 50mg de losartana"
   if ((m = msg.match(/^tomei\s+(?:\d+\s*mg\s+(?:de\s+)?)?(.+)$/i))) {
     const termo = m[1].trim();
-    const meds = await buscarMed(grupoId, termo);
+    const meds = await buscarMed(user.id, termo);
     if (meds.length === 0) {
       // Não é medicamento — deixa o grow handler tentar outras coisas
       return false;
@@ -232,7 +233,7 @@ module.exports = async function handleSaude(mensagem, ctx) {
 
   // ── LISTAR MEDICAMENTOS ──────────────────────────────────────────
   if (/^(meus\s+remedios|medicamentos|meus\s+medicamentos)$/i.test(msg)) {
-    const { data: meds } = await supabase.from('medicamentos').select('*').eq('grupo_id', grupoId).eq('ativo', true);
+    const { data: meds } = await supabase.from('medicamentos').select('*').eq('user_id', user.id).eq('ativo', true);
     if (!meds?.length) { await enviarTexto(phone, '💊 Nenhum medicamento cadastrado.'); return true; }
     const linhas = meds.map(med => {
       const horarios = (med.horarios || []).map(h => h.slice(0, 5)).join(', ');
@@ -247,7 +248,7 @@ module.exports = async function handleSaude(mensagem, ctx) {
   if (/^(minha\s+agenda|proximas\s+consultas|próximas\s+consultas|consultas)$/i.test(msg)) {
     const hoje = pesoReg.hojeSP();
     const { data: cs } = await supabase.from('consultas').select('*')
-      .eq('grupo_id', grupoId).eq('status', 'agendada').gte('data', hoje)
+      .eq('user_id', user.id).eq('status', 'agendada').gte('data', hoje)
       .order('data').limit(10);
     if (!cs?.length) { await enviarTexto(phone, '📅 Nenhuma consulta agendada.'); return true; }
     const linhas = cs.map(c => {

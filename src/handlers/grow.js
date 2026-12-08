@@ -34,13 +34,18 @@ async function getOrCreateLista(grupoId) {
   return nova.id;
 }
 
+// O servidor roda em UTC: depois das 21h, `new Date()` já é amanhã. Devolve um Date
+// cujos campos locais (dia, mês, hora) são os de São Paulo, em qualquer fuso.
+const agoraSP = () => new Date(new Date().toLocaleString('en-US', { timeZone: 'America/Sao_Paulo' }));
+const { hojeSP } = require('../services/pesoRegistro');
+
 async function calcularStreak(habitoId) {
   const { data } = await supabase.from('registros_habito')
     .select('data, concluido').eq('habito_id', habitoId).eq('concluido', true)
     .order('data', { ascending: false }).limit(60);
   if (!data?.length) return 0;
   let streak = 0;
-  const hoje = new Date(); hoje.setHours(0,0,0,0);
+  const hoje = agoraSP(); hoje.setHours(0,0,0,0);
   for (let i = 0; i < data.length; i++) {
     const d = new Date(data[i].data + 'T12:00:00');
     const esperado = new Date(hoje); esperado.setDate(esperado.getDate() - i);
@@ -54,7 +59,7 @@ async function calcularStreak(habitoId) {
 const isoD = (d) => { const z = new Date(d.getTime() - d.getTimezoneOffset() * 60000); return z.toISOString().slice(0, 10); };
 
 function proximoDiaSemana(alvo) { // alvo: 0=dom .. 6=sab
-  const hoje = new Date(); hoje.setHours(12, 0, 0, 0);
+  const hoje = agoraSP(); hoje.setHours(12, 0, 0, 0);
   const delta = (alvo - hoje.getDay() + 7) % 7; // hoje se cair hoje
   const d = new Date(hoje); d.setDate(d.getDate() + delta); return d;
 }
@@ -75,13 +80,13 @@ const {
 function parseDataPt(t) {
   const txt = ' ' + t.toLowerCase() + ' ';
   let m;
-  if (/\bdepois de amanh[ãa](?=\W|$)/.test(txt)) { const d = new Date(); d.setDate(d.getDate() + 2); return { iso: isoD(d), matched: (txt.match(/depois de amanh[ãa]/) || [])[0] }; }
-  if (/\bamanh[ãa](?=\W|$)/.test(txt))           { const d = new Date(); d.setDate(d.getDate() + 1); return { iso: isoD(d), matched: (txt.match(/amanh[ãa]/) || [])[0] }; }
-  if (/\bhoje\b/.test(txt))                { return { iso: isoD(new Date()), matched: 'hoje' }; }
+  if (/\bdepois de amanh[ãa](?=\W|$)/.test(txt)) { const d = agoraSP(); d.setDate(d.getDate() + 2); return { iso: isoD(d), matched: (txt.match(/depois de amanh[ãa]/) || [])[0] }; }
+  if (/\bamanh[ãa](?=\W|$)/.test(txt))           { const d = agoraSP(); d.setDate(d.getDate() + 1); return { iso: isoD(d), matched: (txt.match(/amanh[ãa]/) || [])[0] }; }
+  if (/\bhoje\b/.test(txt))                { return { iso: hojeSP(), matched: 'hoje' }; }
   // dd/mm(/yyyy)
   if (m = txt.match(/\b(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?\b/)) {
     const dd = +m[1], mo = +m[2];
-    const yy = m[3] ? (m[3].length === 2 ? 2000 + +m[3] : +m[3]) : new Date().getFullYear();
+    const yy = m[3] ? (m[3].length === 2 ? 2000 + +m[3] : +m[3]) : agoraSP().getFullYear();
     return { iso: isoD(new Date(yy, mo - 1, dd, 12)), matched: m[0] };
   }
   // "dia 20" · "dia 20 de dezembro" · "dia 20 de dezembro de 2027"
@@ -95,7 +100,7 @@ function parseDataPt(t) {
   // que passa a ser o que a pessoa disse. "5 de dezembro" sem o "dia" continua
   // não sendo data: o Brasil é cheio de "Rua 25 de Março", "Av. 7 de Setembro".
   if (m = txt.match(/\bdia\s+(\d{1,2})(?:\s+de\s+(janeiro|fevereiro|mar[çc]o|abril|maio|junho|julho|agosto|setembro|outubro|novembro|dezembro)(?:\s+de\s+(\d{4}))?)?\b/)) {
-    const dd = +m[1], now = new Date();
+    const dd = +m[1], now = agoraSP();
     if (m[2]) {
       const mo = MES_PT[m[2]];
       const yy = m[3] ? +m[3] : now.getFullYear();
@@ -119,7 +124,7 @@ function parseDataPt(t) {
     const mm = txt.match(re);
     if (mm) {
       let d = proximoDiaSemana(i);
-      if (/\b(que vem|que vem|pr[óo]xim[ao])\b/.test(txt) && isoD(d) === isoD(new Date())) d.setDate(d.getDate() + 7);
+      if (/\b(que vem|que vem|pr[óo]xim[ao])\b/.test(txt) && isoD(d) === hojeSP()) d.setDate(d.getDate() + 7);
       return { iso: isoD(d), matched: mm[0] };
     }
   }
@@ -169,9 +174,9 @@ function preservarDataOriginal(mensagem, cmd) {
   if (!cmd) return cmd;
   // Período ("de 27 a 28/11"): vence o que a IA devolveu, pelo mesmo motivo da
   // data explícita abaixo — e a IA costuma resumir o período num dia só.
-  const perOrig = lerPeriodoNaFrase(String(mensagem || ''));
+  const perOrig = lerPeriodoNaFrase(String(mensagem || ''), agoraSP());
   if (perOrig) {
-    const perCmd = lerPeriodoNaFrase(cmd);
+    const perCmd = lerPeriodoNaFrase(cmd, agoraSP());
     if (perCmd && perCmd.inicio === perOrig.inicio && perCmd.fim === perOrig.fim) return cmd;
     const dtCmd = perCmd || parseDataPt(cmd.toLowerCase());
     const semData = dtCmd ? cmd.replace(new RegExp(escaparRe(dtCmd.matched), 'i'), ' ') : cmd;
@@ -649,7 +654,7 @@ module.exports = async function handleGrow(mensagem, ctx, opts = {}) {
       await enviarTexto(phone, '🌱 Voce ainda nao tem habitos cadastrados. Crie no painel Grow ou diga: *novo habito beber agua*');
       return;
     }
-    const hoje = new Date().toISOString().slice(0, 10);
+    const hoje = hojeSP();
     const { data: regs } = await supabase.from('registros_habito')
       .select('habito_id, concluido').eq('user_id', user.id).eq('data', hoje);
     const concluidos = new Set((regs || []).filter(r => r.concluido).map(r => r.habito_id));
@@ -718,7 +723,7 @@ module.exports = async function handleGrow(mensagem, ctx, opts = {}) {
       await enviarTexto(phone, '🔧 Nenhuma manutenção cadastrada. Adicione no painel: *Casa → Manutenções*.');
       return;
     }
-    const hoje = new Date(); hoje.setHours(0, 0, 0, 0);
+    const hoje = agoraSP(); hoje.setHours(0, 0, 0, 0);
     const linhas = mans.map(mn => {
       let dias = 0;
       if (mn.ultima_data) {
@@ -745,9 +750,9 @@ module.exports = async function handleGrow(mensagem, ctx, opts = {}) {
       return;
     }
     const man = achados[0];
-    const hojeStr = new Date().toISOString().slice(0, 10);
+    const hojeStr = hojeSP();
     await supabase.from('manutencoes').update({ ultima_data: hojeStr, lembrete_ultimo: null }).eq('id', man.id);
-    const prox = new Date(); prox.setDate(prox.getDate() + (man.frequencia_dias || 90));
+    const prox = agoraSP(); prox.setDate(prox.getDate() + (man.frequencia_dias || 90));
     await enviarTexto(phone, `✅ *${man.icone || '🔧'} ${man.nome}* marcada como feita hoje!\n\n📅 Próxima: ${prox.toLocaleDateString('pt-BR')}`);
     return;
   }
@@ -765,7 +770,7 @@ module.exports = async function handleGrow(mensagem, ctx, opts = {}) {
   // ── MARCAR TODOS OS HABITOS DE HOJE ─────────────────────────────────
   // Vem ANTES do "fiz [nome]" pra "fiz todos" não cair na busca por nome.
   if (/^(?:fiz|completei|conclu[ií]|terminei|marquei|fechei)\s+(?:todos?|tudo)(?:\s+(?:os\s+)?h[aá]bitos?)?(?:\s+(?:de\s+)?hoje)?$/i.test(msg)) {
-    const diaSemana = (() => { const j = new Date().getDay(); return j === 0 ? 7 : j; })();
+    const diaSemana = (() => { const j = agoraSP().getDay(); return j === 0 ? 7 : j; })();
     const { data: habitos } = await supabase.from('habitos')
       .select('id, nome, icone, dias_semana').eq('user_id', user.id).eq('ativo', true);
     const doDia = (habitos || []).filter(h => (h.dias_semana || [1,2,3,4,5,6,7]).includes(diaSemana));
@@ -773,7 +778,7 @@ module.exports = async function handleGrow(mensagem, ctx, opts = {}) {
       await enviarTexto(phone, '🌱 Voce nao tem habitos pra hoje. Crie no painel ou diga: *novo habito beber agua*');
       return;
     }
-    const hoje = new Date().toISOString().slice(0, 10);
+    const hoje = hojeSP();
     await supabase.from('registros_habito').upsert(
       doDia.map(h => ({ habito_id: h.id, grupo_id: grupoId, user_id: user.id, data: hoje, concluido: true })),
       { onConflict: 'habito_id,data' }
@@ -799,7 +804,7 @@ module.exports = async function handleGrow(mensagem, ctx, opts = {}) {
       return;
     }
     const habito = habitos[0];
-    const hoje = new Date().toISOString().slice(0, 10);
+    const hoje = hojeSP();
     await supabase.from('registros_habito').upsert(
       { habito_id: habito.id, grupo_id: grupoId, user_id: user.id, data: hoje, concluido: true },
       { onConflict: 'habito_id,data' }
@@ -1047,7 +1052,7 @@ module.exports = async function handleGrow(mensagem, ctx, opts = {}) {
   // Vem ANTES de criar — senão "6 horas antes" viraria evento às 06:00.
   if (pareceAjusteLembrete(msg)) {
     const ant = parseAntecedenciaPt(msg);
-    const hojeStr = isoD(new Date());
+    const hojeStr = hojeSP();
     const { data: ultimo } = await supabase.from('compromissos')
       .select('*') // `*`: traz a repetição (213) sem quebrar antes da migration
       .eq('user_id', user.id).gte('data', hojeStr)
@@ -1095,14 +1100,14 @@ module.exports = async function handleGrow(mensagem, ctx, opts = {}) {
     const base = ant?.matched ? resto.replace(ant.matched, ' ') : resto;
     // Período primeiro ("de 27 a 28/11"): sem isso o parser de um dia pegaria
     // só o "28/11" e o "de 27 a" ficaria no título.
-    const per = lerPeriodoNaFrase(base);
+    const per = lerPeriodoNaFrase(base, agoraSP());
     const dt = per ? { iso: per.inicio, matched: per.matched } : parseDataPt(base);
     const hr = parseHoraPt(dt?.matched ? base.replace(dt.matched, ' ') : base);
     if (!dt && !hr) {
       await enviarTexto(phone, '📅 Pra marcar, me diz *o quê* e *quando*.\n\nEx.: *marca dentista terça 15h* · *agendar reunião amanhã 9h me avisa 1 dia antes*');
       return;
     }
-    const dataISO = dt ? dt.iso : isoD(new Date());
+    const dataISO = dt ? dt.iso : hojeSP();
     // A grafia vem da mensagem da PESSOA (a última da lista vence). Quando a
     // frase passou pela IA, `mensagem` é o comando que ela devolveu e
     // `opts.original` é o que a pessoa escreveu.

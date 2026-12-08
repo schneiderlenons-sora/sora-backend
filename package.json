@@ -129,6 +129,7 @@
     "eval:categorias-negocio-rota": "node evals/categoriasNegocioRota.eval.js",
     "eval:peso": "node evals/pesoRegistro.eval.js",
     "eval:ciclo-menstrual": "node evals/cicloMenstrual.eval.js",
+    "eval:agenda-noite": "node evals/agendaNoite.eval.js",
     "eval:bem-estar": "node evals/bemEstar.eval.js",
     "eval:saude-diario": "node evals/saudeDiario.eval.js",
     "eval:fatura-atrasada": "node evals/faturaAtrasada.eval.js",

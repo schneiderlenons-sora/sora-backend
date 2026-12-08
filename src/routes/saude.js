@@ -253,7 +253,9 @@ router.delete('/pesos/:id', auth, requireGrow, async (req, res) => {
   } catch (e) { res.status(500).json({ erro: e.message }); }
 });
 
-// ⚠️ Só apaga o PRÓPRIO registro (as três tabelas são por pessoa): era só `.eq('id')`.
+// ⚠️ Saúde é por PESSOA: editar e apagar sempre com `user_id` (era só `.eq('id')`,
+// e qualquer conta mexia no registro de outra). O corpo também não troca o dono.
+const semDono = (corpo) => { const { phone, id, user_id, grupo_id, ...p } = corpo || {}; return p; };
 const apagarMeu = (tabela) => async (req, res) => {
   try {
     const { data, error } = await supabase.from(tabela).delete()
@@ -546,17 +548,15 @@ router.post('/consultas', auth, requireGrow, async (req, res) => {
 
 router.put('/consultas/:id', auth, requireGrow, async (req, res) => {
   try {
-    const patch = { ...req.body }; delete patch.phone;
-    const { data, error } = await supabase.from('consultas').update(patch).eq('id', req.params.id).select().single();
+    const { data, error } = await supabase.from('consultas').update(semDono(req.body))
+      .eq('id', req.params.id).eq('user_id', req._user.id).select().maybeSingle();
     if (error) throw error;
+    if (!data) return res.status(404).json({ erro: 'Consulta não encontrada.' });
     res.json(data);
   } catch (e) { res.status(500).json({ erro: e.message }); }
 });
 
-router.delete('/consultas/:id', auth, requireGrow, async (req, res) => {
-  try { await supabase.from('consultas').delete().eq('id', req.params.id); res.json({ ok: true }); }
-  catch (e) { res.status(500).json({ erro: e.message }); }
-});
+router.delete('/consultas/:id', auth, requireGrow, apagarMeu('consultas'));
 
 // ═════════════════════════════════════════════════════════════════
 // EXAMES
@@ -582,10 +582,7 @@ router.post('/exames', auth, requireGrow, async (req, res) => {
   } catch (e) { res.status(500).json({ erro: e.message }); }
 });
 
-router.delete('/exames/:id', auth, requireGrow, async (req, res) => {
-  try { await supabase.from('exames').delete().eq('id', req.params.id); res.json({ ok: true }); }
-  catch (e) { res.status(500).json({ erro: e.message }); }
-});
+router.delete('/exames/:id', auth, requireGrow, apagarMeu('exames'));
 
 // ═════════════════════════════════════════════════════════════════
 // MEDICAMENTOS + DOSES
@@ -618,26 +615,26 @@ router.post('/medicamentos', auth, requireGrow, async (req, res) => {
 
 router.put('/medicamentos/:id', auth, requireGrow, async (req, res) => {
   try {
-    const patch = { ...req.body }; delete patch.phone;
-    let r = await supabase.from('medicamentos').update(patch).eq('id', req.params.id).select().single();
+    const patch = semDono(req.body);
+    let r = await supabase.from('medicamentos').update(patch).eq('id', req.params.id).eq('user_id', req._user.id).select().maybeSingle();
     if (r.error && 'foto_url' in patch && semFoto(r.error)) {
       delete patch.foto_url;
-      r = await supabase.from('medicamentos').update(patch).eq('id', req.params.id).select().single();
+      r = await supabase.from('medicamentos').update(patch).eq('id', req.params.id).eq('user_id', req._user.id).select().maybeSingle();
     }
     if (r.error) throw r.error;
+    if (!r.data) return res.status(404).json({ erro: 'Remédio não encontrado.' });
     res.json(r.data);
   } catch (e) { res.status(500).json({ erro: e.message }); }
 });
 
-router.delete('/medicamentos/:id', auth, requireGrow, async (req, res) => {
-  try { await supabase.from('medicamentos').delete().eq('id', req.params.id); res.json({ ok: true }); }
-  catch (e) { res.status(500).json({ erro: e.message }); }
-});
+router.delete('/medicamentos/:id', auth, requireGrow, apagarMeu('medicamentos'));
 
 router.post('/medicamentos/:id/tomar', auth, requireGrow, async (req, res) => {
   try {
     const u = req._user;
-    const { data: med } = await supabase.from('medicamentos').select('estoque_atual').eq('id', req.params.id).maybeSingle();
+    const { data: med, error } = await supabase.from('medicamentos').select('estoque_atual').eq('id', req.params.id).eq('user_id', u.id).maybeSingle();
+    if (error) throw error;
+    if (!med) return res.status(404).json({ erro: 'Remédio não encontrado.' });
     // `horario` = qual dose do dia (fix da baixa individual). Coluna nova (082):
     // se ainda não migrou, grava sem ela (não quebra a baixa).
     const horario = req.body?.horario ? String(req.body.horario).slice(0, 5) : null;
@@ -675,7 +672,7 @@ router.post('/medicamentos/:id/desfazer', auth, requireGrow, async (req, res) =>
     if (!alvo) alvo = (doses || [])[0];
     if (!alvo) return res.json({ ok: true, nada: true });
     await supabase.from('medicamento_doses').delete().eq('id', alvo.id);
-    const { data: med } = await supabase.from('medicamentos').select('estoque_atual').eq('id', req.params.id).maybeSingle();
+    const { data: med } = await supabase.from('medicamentos').select('estoque_atual').eq('id', req.params.id).eq('user_id', u.id).maybeSingle();
     if (med?.estoque_atual != null) {
       await supabase.from('medicamentos').update({ estoque_atual: med.estoque_atual + 1 }).eq('id', req.params.id);
     }
@@ -685,7 +682,7 @@ router.post('/medicamentos/:id/desfazer', auth, requireGrow, async (req, res) =>
 
 router.get('/medicamentos/:id/doses', auth, requireGrow, async (req, res) => {
   try {
-    const { data } = await supabase.from('medicamento_doses').select('*').eq('medicamento_id', req.params.id).order('datetime_tomado', { ascending: false }).limit(60);
+    const { data } = await supabase.from('medicamento_doses').select('*').eq('medicamento_id', req.params.id).eq('user_id', req._user.id).order('datetime_tomado', { ascending: false }).limit(60);
     res.json(data || []);
   } catch (e) { res.status(500).json({ erro: e.message }); }
 });
