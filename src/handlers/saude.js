@@ -102,7 +102,7 @@ module.exports = async function handleSaude(mensagem, ctx) {
         return true;
       }
 
-      const hoje = new Date().toISOString().slice(0, 10);
+      const hoje = pesoReg.hojeSP();
       const { data: ref } = await supabase.from('refeicoes').insert({
         grupo_id: grupoId, user_id: user.id, tipo, data: hoje, observacao: texto.slice(0, 200),
       }).select().single();
@@ -192,10 +192,10 @@ module.exports = async function handleSaude(mensagem, ctx) {
     const ml = parseInt(m[1]);
     if (!ml || ml > 5000) { await enviarTexto(phone, '❌ Quantidade inválida. Ex: *bebi 500ml de água*'); return true; }
     await supabase.from('agua_registros').insert({
-      grupo_id: grupoId, user_id: user.id, data: new Date().toISOString().slice(0, 10), ml,
+      grupo_id: grupoId, user_id: user.id, data: pesoReg.hojeSP(), ml,
     });
     // Soma do dia
-    const { data: hoje } = await supabase.from('agua_registros').select('ml').eq('user_id', user.id).eq('data', new Date().toISOString().slice(0, 10));
+    const { data: hoje } = await supabase.from('agua_registros').select('ml').eq('user_id', user.id).eq('data', pesoReg.hojeSP());
     const total = (hoje || []).reduce((s, r) => s + r.ml, 0);
     const { data: meta } = await supabase.from('metas_nutricao').select('agua_ml').eq('user_id', user.id).maybeSingle();
     const metaAgua = meta?.agua_ml || 2000;
@@ -224,7 +224,7 @@ module.exports = async function handleSaude(mensagem, ctx) {
     }
     await supabase.from('treino_registros').insert({
       grupo_id: grupoId, user_id: user.id, treino_id: treinoId, treino_nome: nomeTreino,
-      data: new Date().toISOString().slice(0, 10), duracao_min: duracao,
+      data: pesoReg.hojeSP(), duracao_min: duracao,
     });
     await enviarTexto(phone, `💪 Treino registrado: *${nomeTreino}*${duracao ? ` · ${duracao} min` : ''}`);
     return true;
@@ -245,7 +245,7 @@ module.exports = async function handleSaude(mensagem, ctx) {
 
   // ── LISTAR CONSULTAS ─────────────────────────────────────────────
   if (/^(minha\s+agenda|proximas\s+consultas|próximas\s+consultas|consultas)$/i.test(msg)) {
-    const hoje = new Date().toISOString().slice(0, 10);
+    const hoje = pesoReg.hojeSP();
     const { data: cs } = await supabase.from('consultas').select('*')
       .eq('grupo_id', grupoId).eq('status', 'agendada').gte('data', hoje)
       .order('data').limit(10);

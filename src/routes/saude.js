@@ -53,9 +53,8 @@ function classificarIMC(imc) {
 router.get('/dashboard/:phone', auth, requireGrow, async (req, res) => {
   try {
     const user = req._user;
-    const hoje = new Date().toISOString().slice(0, 10);
-    const ini30 = new Date(Date.now() - 30*86400000).toISOString().slice(0,10);
-    const iniSemana = (() => { const d = new Date(); d.setDate(d.getDate() - 6); return d.toISOString().slice(0,10); })();
+    // ⚠️ Dia de São Paulo, nunca toISOString() (UTC): depois das 21h o dia "zerava" (André, out/2026).
+    const hoje = pesoReg.hojeSP(), ini30 = pesoReg.somarDias(hoje, -30), iniSemana = pesoReg.somarDias(hoje, -6);
 
     const [
       { data: perfil },
@@ -112,7 +111,7 @@ router.get('/dashboard/:phone', auth, requireGrow, async (req, res) => {
       const direcao = diff > 0 ? 'perder' : 'ganhar';
       const totalKg = Math.abs(diff);
       const semanas = Math.ceil(totalKg / 0.5);
-      const dataProjecao = new Date(Date.now() + semanas * 7 * 86400000).toISOString().slice(0, 10);
+      const dataProjecao = pesoReg.somarDias(hoje, semanas * 7);
       metaProjecao = {
         kg_restantes: parseFloat(totalKg.toFixed(2)),
         direcao,
@@ -254,14 +253,26 @@ router.delete('/pesos/:id', auth, requireGrow, async (req, res) => {
   } catch (e) { res.status(500).json({ erro: e.message }); }
 });
 
+// ⚠️ Só apaga o PRÓPRIO registro (as três tabelas são por pessoa): era só `.eq('id')`.
+const apagarMeu = (tabela) => async (req, res) => {
+  try {
+    const { data, error } = await supabase.from(tabela).delete()
+      .eq('id', req.params.id).eq('user_id', req._user.id).select('id');
+    if (error) throw error;
+    if (!data?.length) return res.status(404).json({ erro: 'Registro não encontrado.' });
+    res.json({ ok: true });
+  } catch (e) { res.status(500).json({ erro: e.message }); }
+};
+
 // ═════════════════════════════════════════════════════════════════
 // AGUA
 // ═════════════════════════════════════════════════════════════════
 router.get('/agua/:phone', auth, requireGrow, async (req, res) => {
   try {
     const { dias } = req.query;
-    const ini = new Date(Date.now() - (parseInt(dias) || 30) * 86400000).toISOString().slice(0,10);
-    const { data } = await supabase.from('agua_registros').select('*').eq('user_id', req._user.id).gte('data', ini).order('data', { ascending: false });
+    const ini = pesoReg.somarDias(pesoReg.hojeSP(), -(parseInt(dias) || 30));
+    const { data, error } = await supabase.from('agua_registros').select('*').eq('user_id', req._user.id).gte('data', ini).order('data', { ascending: false });
+    if (error) throw error;
     res.json(data || []);
   } catch (e) { res.status(500).json({ erro: e.message }); }
 });
@@ -272,7 +283,7 @@ router.post('/agua', auth, requireGrow, async (req, res) => {
     const { ml, data } = req.body;
     const { data: r, error } = await supabase.from('agua_registros').insert({
       grupo_id: u.grupo_ativo, user_id: u.id,
-      data: data || new Date().toISOString().slice(0,10),
+      data: data || pesoReg.hojeSP(),
       ml: parseInt(ml),
     }).select().single();
     if (error) throw error;
@@ -280,10 +291,7 @@ router.post('/agua', auth, requireGrow, async (req, res) => {
   } catch (e) { res.status(500).json({ erro: e.message }); }
 });
 
-router.delete('/agua/:id', auth, requireGrow, async (req, res) => {
-  try { await supabase.from('agua_registros').delete().eq('id', req.params.id); res.json({ ok: true }); }
-  catch (e) { res.status(500).json({ erro: e.message }); }
-});
+router.delete('/agua/:id', auth, requireGrow, apagarMeu('agua_registros'));
 
 // ═════════════════════════════════════════════════════════════════
 // METAS NUTRICIONAIS (manual ou via calculadora)
@@ -315,11 +323,12 @@ router.put('/metas/:phone', auth, requireGrow, async (req, res) => {
 router.get('/refeicoes/:phone', auth, requireGrow, async (req, res) => {
   try {
     const { dias } = req.query;
-    const ini = new Date(Date.now() - (parseInt(dias) || 30) * 86400000).toISOString().slice(0,10);
-    const { data } = await supabase.from('refeicoes')
+    const ini = pesoReg.somarDias(pesoReg.hojeSP(), -(parseInt(dias) || 30));
+    const { data, error } = await supabase.from('refeicoes')
       .select('*, refeicao_itens(*)')
       .eq('user_id', req._user.id).gte('data', ini)
       .order('data', { ascending: false }).order('hora', { ascending: false });
+    if (error) throw error;
     res.json(data || []);
   } catch (e) { res.status(500).json({ erro: e.message }); }
 });
@@ -331,7 +340,7 @@ router.post('/refeicoes', auth, requireGrow, async (req, res) => {
     const { data: ref, error } = await supabase.from('refeicoes').insert({
       grupo_id: u.grupo_ativo, user_id: u.id,
       tipo: tipo || 'lanche',
-      data: data || new Date().toISOString().slice(0,10),
+      data: data || pesoReg.hojeSP(),
       hora: hora || null,
       observacao,
     }).select().single();
@@ -344,10 +353,7 @@ router.post('/refeicoes', auth, requireGrow, async (req, res) => {
   } catch (e) { res.status(500).json({ erro: e.message }); }
 });
 
-router.delete('/refeicoes/:id', auth, requireGrow, async (req, res) => {
-  try { await supabase.from('refeicoes').delete().eq('id', req.params.id); res.json({ ok: true }); }
-  catch (e) { res.status(500).json({ erro: e.message }); }
-});
+router.delete('/refeicoes/:id', auth, requireGrow, apagarMeu('refeicoes'));
 
 // ═════════════════════════════════════════════════════════════════
 // NUTRIÇÃO — Calculadora, Parser, Diagnóstico, Banco de alimentos
@@ -396,12 +402,13 @@ router.post('/nutricao/calcular', auth, requireGrow, async (req, res) => {
 router.get('/nutricao/diagnostico/:phone', auth, requireGrow, async (req, res) => {
   try {
     const u = req._user;
-    const hoje = new Date().toISOString().slice(0, 10);
+    const hoje = pesoReg.hojeSP();
 
-    const [{ data: meta }, { data: refeicoesHoje }] = await Promise.all([
+    const [{ data: meta }, { data: refeicoesHoje, error }] = await Promise.all([
       supabase.from('metas_nutricao').select('*').eq('user_id', u.id).maybeSingle(),
       supabase.from('refeicoes').select('id').eq('user_id', u.id).eq('data', hoje),
     ]);
+    if (error) throw error; // falha de leitura não pode virar "0 kcal"
     const refIds = (refeicoesHoje || []).map(r => r.id);
     let macrosHoje = { calorias: 0, proteinas_g: 0, carboidratos_g: 0, gorduras_g: 0 };
     if (refIds.length) {
@@ -459,11 +466,12 @@ router.delete('/treinos/:id', auth, requireGrow, async (req, res) => {
 router.get('/treino-registros/:phone', auth, requireGrow, async (req, res) => {
   try {
     const { dias } = req.query;
-    const ini = new Date(Date.now() - (parseInt(dias) || 365) * 86400000).toISOString().slice(0,10);
-    const { data } = await supabase.from('treino_registros')
+    const ini = pesoReg.somarDias(pesoReg.hojeSP(), -(parseInt(dias) || 365));
+    const { data, error } = await supabase.from('treino_registros')
       .select('*, treinos(nome, icone, cor, categoria)')
       .eq('user_id', req._user.id).gte('data', ini)
       .order('data', { ascending: false }).order('hora', { ascending: false });
+    if (error) throw error;
     res.json(data || []);
   } catch (e) { res.status(500).json({ erro: e.message }); }
 });
@@ -475,7 +483,7 @@ router.post('/treino-registros', auth, requireGrow, async (req, res) => {
     const { data: r, error } = await supabase.from('treino_registros').insert({
       grupo_id: u.grupo_ativo, user_id: u.id,
       treino_id: treino_id || null, treino_nome,
-      data: data || new Date().toISOString().slice(0,10),
+      data: data || pesoReg.hojeSP(),
       hora, duracao_min, intensidade, calorias_kcal, observacao,
     }).select().single();
     if (error) throw error;
@@ -487,10 +495,7 @@ router.post('/treino-registros', auth, requireGrow, async (req, res) => {
   } catch (e) { res.status(500).json({ erro: e.message }); }
 });
 
-router.delete('/treino-registros/:id', auth, requireGrow, async (req, res) => {
-  try { await supabase.from('treino_registros').delete().eq('id', req.params.id); res.json({ ok: true }); }
-  catch (e) { res.status(500).json({ erro: e.message }); }
-});
+router.delete('/treino-registros/:id', auth, requireGrow, apagarMeu('treino_registros'));
 
 // Sync treino → hábito. Ao registrar uma sessão detalhada de um treino que
 // tem hábito vinculado: marca o hábito do dia como feito e apaga a sessão
