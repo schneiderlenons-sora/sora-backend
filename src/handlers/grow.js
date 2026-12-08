@@ -15,8 +15,15 @@ const HUMORES = {
   'bem': 4, 'bom': 4, 'tranquilo': 4, 'tranquila': 4, 'animado': 4, 'animada': 4,
   'mais ou menos': 3, 'normal': 3, 'ok': 3, 'medio': 3,
   'mal': 2, 'triste': 2, 'ansioso': 2, 'ansiosa': 2, 'estressado': 2, 'estressada': 2, 'cansado': 2, 'cansada': 2,
+  'irritado': 2, 'irritada': 2, 'nervoso': 2, 'nervosa': 2, 'desanimado': 2, 'desanimada': 2, 'empolgado': 5, 'empolgada': 5, 'motivado': 4, 'motivada': 4,
   'pessimo': 1, 'péssimo': 1, 'horrivel': 1, 'horrível': 1, 'deprimido': 1, 'deprimida': 1,
 };
+
+// A palavra que a pessoa usou já diz a emoção (services/bemEstar.js).
+const EMOCAO_DA_PALAVRA = [
+  [/^(feliz|maravilhos|incrivel)/, 'Alegria'], [/^empolgad|^animad/, 'Empolgação'], [/^motivad/, 'Motivação'], [/^tranquil/, 'Calma'],
+  [/^trist/, 'Tristeza'], [/^deprimid|^desanimad/, 'Desânimo'], [/^ansios/, 'Ansiedade'], [/^estressad/, 'Estresse'], [/^irritad|^nervos/, 'Irritação'],
+];
 
 async function getOrCreateLista(grupoId) {
   const { data: existing } = await supabase.from('listas_compras')
@@ -1161,16 +1168,26 @@ module.exports = async function handleGrow(mensagem, ctx, opts = {}) {
         if (m[1].toLowerCase().includes(k)) { humor = HUMORES[k]; break; }
       }
     }
+    // "Não estou bem" virava 4/5 com "que bom saber". Outra negação ("não estou triste") não diz o humor.
+    const negado = /(^|\s)n[aã]o\s+(me\s+sinto|estou|to|tô)\s/i.test(msg);
+    if (negado) humor = /^(bem|bom|boa|feliz|legal|[oó]tim[oa]|animad[oa]|tranquil[oa])$/.test(palavra) ? 2 : null;
     if (humor != null) {
       // ⚠️ Dia de São Paulo (era UTC: das 21h à meia-noite caía no dia seguinte).
       const hoje = require('../services/humorRegistro').hojeSP();
       await supabase.from('registros_humor').upsert({
         grupo_id: grupoId, user_id: user.id, data: hoje, humor, nota: mensagem,
       }, { onConflict: 'grupo_id,user_id,data' });
+      const semAc = require('../services/bemEstar').semAcento(palavra);
+      const emocao = negado ? null : EMOCAO_DA_PALAVRA.find(([re]) => re.test(semAc))?.[1];
+      if (emocao) {
+        const { data: ja } = await supabase.from('registros_humor').select('id, emocoes').eq('grupo_id', grupoId).eq('user_id', user.id).eq('data', hoje).maybeSingle();
+        if (ja) await supabase.from('registros_humor').update({ emocoes: [...new Set([...(ja.emocoes || []), emocao])] }).eq('id', ja.id);
+      }
       const r = humor >= 4 ? '😊 Que bom saber! Continue cuidando de voce.'
             : humor === 3 ? '😐 Tudo passa. Tenha um bom dia!'
             : '💜 Sinto muito. Lembre-se: nao precisa estar bem o tempo todo. Cuide-se.';
-      await enviarTexto(phone, `${r}\n\n📊 Humor registrado: ${'⭐'.repeat(humor)}${'☆'.repeat(5 - humor)} (${humor}/5)`);
+      const apoio = humor === 1 ? '\n\nSe quiser conversar com alguém, o CVV atende de graça, 24 horas, no 188.' : '';
+      await enviarTexto(phone, `${r}${apoio}\n\n📊 Humor registrado: ${'⭐'.repeat(humor)}${'☆'.repeat(5 - humor)} (${humor}/5)`);
       return;
     }
   }

@@ -510,6 +510,51 @@ router.delete('/projetos/:id', auth, requireGrow, async (req, res) => {
 // services/humorRegistro.js (eval:humor). ⚠️ "Hoje" é o dia de São Paulo —
 // era UTC, e das 21h à meia-noite o humor caía no dia seguinte.
 const humorReg = require('../services/humorRegistro');
+const bemEstar = require('../services/bemEstar');
+
+// Sem a migration 217 o humor continua salvando, só que sem as emoções.
+const semColuna = (e) => ['42703', 'PGRST204'].includes(e?.code);
+async function gravarHumor(dados, fn) {
+  const r = await fn(dados);
+  if (!semColuna(r.error) || !('emocoes' in dados)) return r;
+  const { emocoes, ...resto } = dados;
+  return fn(resto);
+}
+/** Sintomas marcados no registro vão pro diário da Saúde (Premium). Falhar aqui não perde o humor. */
+async function sintomasDoHumor(req, datas) {
+  if (!Array.isArray(req.body?.sintomas) || !temGrowPremium(req.userRow)) return {};
+  try {
+    for (const [data, nomes] of datas) await bemEstar.sincronizarSintomas(supabase, req.userRow.id, data, nomes);
+    return {};
+  } catch (e) {
+    console.error('[humor] sintomas:', e.code || e.message);
+    return { aviso: 'O humor foi salvo, mas os sintomas não. Tente salvar de novo.' };
+  }
+}
+
+// Emoções × sintomas (services/bemEstar.js). Só da própria pessoa.
+router.get('/bem-estar', auth, requireGrow, async (req, res) => {
+  try {
+    const uid = req.userRow.id, hoje = humorReg.hojeSP(), premium = temGrowPremium(req.userRow);
+    const desde = require('../services/pesoRegistro').somarDias(hoje, -bemEstar.JANELA);
+    const ler = (t, campos) => supabase.from(t).select(campos).eq('user_id', uid).gte('data', desde).order('data', { ascending: false }).limit(1000);
+    const [h, s, c] = await Promise.all([
+      ler('registros_humor', 'data, humor, sono_horas, emocoes'),
+      premium ? ler('sintomas', 'data, nome, duracao_min, em_curso, remedio, origem') : { data: [] },
+      premium ? ler('ciclo_dias', 'data, sintomas, dor') : { data: [] },
+    ]);
+    const erro = h.error || s.error || c.error;
+    if (semColuna(erro)) return res.json({ pronto: false });
+    if (erro) throw erro;
+    res.json({
+      pronto: true, ...bemEstar.analisar({ registros: h.data, sintomas: s.data, cicloDias: c.data, premium, hoje }),
+      diario: s.data.map((x) => ({ data: String(x.data).slice(0, 10), nome: x.nome, marcado: x.origem === 'humor' })),
+    });
+  } catch (err) {
+    console.error('[bem-estar]', err.code || err.message);
+    res.status(500).json({ erro: 'Não consegui carregar agora. Tente de novo.' });
+  }
+});
 
 router.get('/humor/:phone', auth, requireGrow, async (req, res) => {
   try {
@@ -529,11 +574,11 @@ router.post('/humor', auth, requireGrow, async (req, res) => {
     if (!v.ok) return res.status(400).json({ erro: v.erro });
     const { data: ja } = await supabase.from('registros_humor').select('id')
       .eq('grupo_id', req.userRow.grupo_ativo).eq('user_id', req.userRow.id).eq('data', v.dados.data).maybeSingle();
-    const { data: r, error } = await supabase.from('registros_humor').upsert({
-      grupo_id: req.userRow.grupo_ativo, user_id: req.userRow.id, ...v.dados,
-    }, { onConflict: 'grupo_id,user_id,data' }).select().single();
+    const { data: r, error } = await gravarHumor(v.dados, (dados) => supabase.from('registros_humor').upsert({
+      grupo_id: req.userRow.grupo_ativo, user_id: req.userRow.id, ...dados,
+    }, { onConflict: 'grupo_id,user_id,data' }).select().single());
     if (error || !r) return res.status(500).json({ erro: 'Não consegui salvar agora. Tente de novo.' });
-    res.json({ ...r, substituiu: !!ja });
+    res.json({ ...r, substituiu: !!ja, ...(await sintomasDoHumor(req, [[v.dados.data, req.body.sintomas]])) });
   } catch (err) { res.status(500).json({ erro: 'Não consegui salvar agora. Tente de novo.' }); }
 });
 
@@ -553,22 +598,29 @@ router.put('/humor/:id', auth, requireGrow, async (req, res) => {
         return res.status(409).json({ erro: 'Esse dia já tem um registro de humor. Edite o que já existe ou apague um dos dois.', codigo: 'dia_ocupado' });
       }
     }
-    const { data, error } = await supabase.from('registros_humor').update(v.dados)
-      .eq('id', atual.id).eq('user_id', req.userRow.id).select().single();
+    const { data, error } = await gravarHumor(v.dados, (dados) => supabase.from('registros_humor').update(dados)
+      .eq('id', atual.id).eq('user_id', req.userRow.id).select().single());
     if (error && /duplicate|unique/i.test(error.message || '')) {
       return res.status(409).json({ erro: 'Esse dia já tem um registro de humor. Edite o que já existe ou apague um dos dois.', codigo: 'dia_ocupado' });
     }
     if (error || !data) return res.status(500).json({ erro: 'Não consegui salvar agora. Tente de novo.' });
-    res.json(data);
+    // Mudou o dia: os sintomas marcados neste registro vão junto.
+    const antes = String(atual.data).slice(0, 10), agora = String(data.data).slice(0, 10);
+    if (antes !== agora && !Array.isArray(req.body.sintomas)) {
+      await supabase.from('sintomas').update({ data: agora }).eq('user_id', req.userRow.id).eq('data', antes).eq('origem', 'humor');
+    }
+    res.json({ ...data, ...(await sintomasDoHumor(req, [...(antes !== agora ? [[antes, []]] : []), [agora, req.body.sintomas]])) });
   } catch (err) { res.status(500).json({ erro: 'Não consegui salvar agora. Tente de novo.' }); }
 });
 
 router.delete('/humor/:id', auth, requireGrow, async (req, res) => {
   try {
     const { data, error } = await supabase.from('registros_humor').delete()
-      .eq('id', req.params.id).eq('user_id', req.userRow.id).select('id');
+      .eq('id', req.params.id).eq('user_id', req.userRow.id).select('id, data');
     if (error) return res.status(500).json({ erro: 'Não consegui apagar agora. Tente de novo.' });
     if (!data || !data.length) return res.status(404).json({ erro: 'Registro não encontrado.' });
+    // Os sintomas marcados nele (sem detalhe) saem junto. Sem a 217, não há nenhum.
+    await supabase.from('sintomas').delete().eq('user_id', req.userRow.id).eq('data', data[0].data).eq('origem', 'humor');
     res.json({ ok: true });
   } catch (err) { res.status(500).json({ erro: 'Não consegui apagar agora. Tente de novo.' }); }
 });

@@ -16,6 +16,7 @@
 // =============================================================================
 
 const { hojeSP, somarDias } = require('./pesoRegistro');
+const { limparEmocoes } = require('./bemEstar');
 
 /** Até quanto tempo pra trás dá pra registrar (esqueceu o diário). */
 const DIAS_PRA_TRAS = 366;
@@ -80,6 +81,8 @@ function limparHumor(body, { parcial = false, hoje = hojeSP() } = {}) {
     if (g.some((x) => x.length > LIM.gratidao)) return { ok: false, erro: `Cada gratidão pode ter até ${LIM.gratidao} caracteres.` };
     dados.gratidao = g.length ? g : null;
   }
+  // Emoções só entram quando vieram: o toque rápido não responde essa pergunta.
+  if (tem('emocoes')) dados.emocoes = limparEmocoes(b.emocoes);
   if (parcial && !Object.keys(dados).length) return { ok: false, erro: 'Nada pra salvar.' };
   return { ok: true, dados };
 }

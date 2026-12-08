@@ -130,7 +130,10 @@ router.post('/sintomas', rota(async (dono, req) => {
 router.put('/sintomas/:id', rota(async (dono, req) => {
   const v = D.validarSintoma(req.body);
   if (v.erro) throw new ErroCliente(v.erro);
-  return exigir(ok(await supabase.from('sintomas').update(v.linha).eq('id', idDe(req)).eq('user_id', dono).select(CAMPOS_SINT).maybeSingle()));
+  const s = exigir(ok(await supabase.from('sintomas').update(v.linha).eq('id', idDe(req)).eq('user_id', dono).select(CAMPOS_SINT).maybeSingle()));
+  // Detalhado aqui, deixa de ser do registro de humor (217; sem ela, não há o que soltar).
+  await supabase.from('sintomas').update({ origem: null }).eq('id', s.id).eq('user_id', dono);
+  return s;
 }));
 router.post('/sintomas/:id/passou', rota(async (dono, req) => {
   const s = exigir(ok(await supabase.from('sintomas').select(CAMPOS_SINT).eq('id', idDe(req)).eq('user_id', dono).maybeSingle()));
