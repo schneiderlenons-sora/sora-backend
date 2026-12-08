@@ -105,7 +105,9 @@ async function usoDoDrive(supabase, userId) {
   }
   const itens = await lerTudo(() => supabase.from('dados_itens').select('arquivo_url')
     .eq('user_id', userId).not('arquivo_url', 'is', null));
-  const usados = itens ? new Set(itens.map((i) => i.arquivo_url)) : null;
+  // Anexos da Agenda (219) contam na mesma cota. Sem a tabela, conta só o Drive.
+  const anexos = await lerTudo(() => supabase.from('compromisso_anexos').select('path').eq('user_id', userId).eq('pronto', true)).catch(() => null);
+  const usados = itens ? new Set([...itens.map((i) => i.arquivo_url), ...(anexos || []).map((a) => a.path)]) : null;
   return { ...somarUso(userId, objetos, usados), limite: COTA_BYTES };
 }
 
@@ -126,7 +128,15 @@ async function arquivosDe(supabase, userId, { quadroId = null, secaoId = null })
 
 /** Apaga arquivos do storage — só os da pasta da pessoa. Falha não derruba nada. */
 async function apagarArquivos(supabase, userId, caminhos) {
-  const meus = [...new Set((caminhos || []).filter((p) => caminhoDaPessoa(userId, p)))];
+  let meus = [...new Set((caminhos || []).filter((p) => caminhoDaPessoa(userId, p)))];
+  // Arquivo que veio da Agenda e ainda está num compromisso: sai do Drive, mas
+  // continua lá até o prazo dele (services/anexosAgenda.js).
+  const daAgenda = meus.filter((p) => p.startsWith(`${userId}/agenda-`));
+  if (daAgenda.length) {
+    const emUso = await lerTudo(() => supabase.from('compromisso_anexos').select('path').eq('user_id', userId).eq('pronto', true).not('compromisso_id', 'is', null));
+    const fica = new Set(emUso ? emUso.map((a) => a.path) : daAgenda);
+    meus = meus.filter((p) => !fica.has(p));
+  }
   for (let i = 0; i < meus.length; i += 100) {
     try { await supabase.storage.from(BUCKET).remove(meus.slice(i, i + 100)); }
     catch (e) { console.warn('[drive] não apaguei arquivos do storage:', e.message); }

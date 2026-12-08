@@ -1038,6 +1038,28 @@ const MSG_FIM_NAO_LIBERADO = 'Evento de mais de um dia ainda está sendo liberad
 const faltaColunaRepete = (e) => /intervalo_dias|lembrete_proximo/i.test(String((e && e.message) || ''));
 const MSG_REPETE_NAO_LIBERADO = 'A repetição de compromisso ainda está sendo liberada. Tente de novo mais tarde.';
 
+const textoDescricao = (d) => String(d || '').trim().slice(0, 1000) || null;
+// Até 2 dias: é a janela que o JOB 1J consegue antecipar.
+const antecedenciaValida = (n) => (Number.isInteger(n) && n >= 0 ? Math.min(n, 2880) : 60);
+
+// ─── ARQUIVOS DO COMPROMISSO (migration 219) ─────────────────────────
+// Regras e travas em services/anexosAgenda.js. Só de quem criou.
+const anexos = require('../services/anexosAgenda');
+const rotaAnexo = (fn) => async (req, res) => {
+  try { res.json(await fn(req.userRow.id, req)); }
+  catch (e) {
+    if (e.status) return res.status(e.status).json({ erro: e.message });
+    if (/compromisso_anexos/.test(String(e.message))) return res.status(503).json({ erro: 'Os anexos ainda estão sendo liberados. Tente de novo mais tarde.' });
+    console.error('[anexos]', e.message);
+    res.status(500).json({ erro: 'Não consegui mexer no arquivo agora. Tente de novo.' });
+  }
+};
+router.get('/compromissos/:id/anexos', auth, requireAgenda, rotaAnexo((u, q) => anexos.listar(supabase, u, q.params.id)));
+router.post('/compromissos/:id/anexos', auth, requireAgenda, rotaAnexo((u, q) => anexos.prepararUpload(supabase, u, q.params.id, q.body || {})));
+router.post('/anexos/:id/confirmar', auth, requireAgenda, rotaAnexo((u, q) => anexos.confirmarUpload(supabase, u, q.params.id)));
+router.post('/anexos/:id/drive', auth, requireAgenda, rotaAnexo((u, q) => anexos.guardarNoDrive(supabase, u, q.params.id)));
+router.delete('/anexos/:id', auth, requireAgenda, rotaAnexo((u, q) => anexos.remover(supabase, u, q.params.id)));
+
 router.get('/compromissos/:phone', auth, requireAgenda, async (req, res) => {
   try {
     let q = supabase.from('compromissos')
@@ -1062,11 +1084,11 @@ router.post('/compromissos', auth, requireAgenda, async (req, res) => {
     if (!per.ok) return res.status(400).json({ erro: per.erro });
     const linha = {
       grupo_id: req.userRow.grupo_ativo, user_id: req.userRow.id, titulo: titulo.trim(),
-      descricao: descricao || null, data, hora: hora || null, local: local || null,
+      descricao: textoDescricao(descricao), data, hora: hora || null, local: local || null,
       categoria: CATS_COMP.includes(categoria) ? categoria : 'pessoal',
       cor: cor || '#7c3aed',
       lembrete_ativo: !!lembrete_ativo,
-      lembrete_antecedencia: Number.isInteger(lembrete_antecedencia) ? lembrete_antecedencia : 60,
+      lembrete_antecedencia: antecedenciaValida(lembrete_antecedencia),
     };
     // Só manda a coluna nova quando há fim: evento de um dia grava igual a antes
     // (e funciona mesmo sem a migration 204).
@@ -1094,6 +1116,8 @@ router.put('/compromissos/:id', auth, requireAgenda, async (req, res) => {
     const patch = { updated_at: new Date().toISOString() };
     for (const k of allowed) if (k in req.body) patch[k] = req.body[k];
     if ('categoria' in patch && !CATS_COMP.includes(patch.categoria)) patch.categoria = 'pessoal';
+    if ('descricao' in patch) patch.descricao = textoDescricao(patch.descricao);
+    if ('lembrete_antecedencia' in patch) patch.lembrete_antecedencia = antecedenciaValida(patch.lembrete_antecedencia);
 
     // Período (início/fim). Mudar só o início MANTÉM a duração; o fim é sempre
     // conferido contra o início que vai ficar valendo.
@@ -1154,6 +1178,8 @@ router.delete('/compromissos/:id', auth, requireAgenda, async (req, res) => {
   try {
     await supabase.from('compromissos').delete()
       .eq('id', req.params.id).eq('user_id', req.userRow.id);
+    // Os arquivos vão junto. Se falhar (ou sem a 219), a limpeza diária recolhe.
+    anexos.limparAnexos(supabase, { userId: req.userRow.id }).catch(() => {});
     res.json({ ok: true });
   } catch (err) { res.status(500).json({ erro: err.message }); }
 });
@@ -1244,7 +1270,11 @@ router.get('/agenda/feed/:phone', auth, requireAgenda, async (req, res) => {
     const de  = req.query.de  || isoLocal(new Date(hoje.getTime() - 31 * 86400000));
     const ate = req.query.ate || isoLocal(new Date(hoje.getTime() + 180 * 86400000));
     const cfg = await growShareCfg(req.userRow.grupo_ativo);
-    const eventos = await montarFeed(req.userRow.grupo_ativo, de, ate, { userId: req.userRow.id, casaCompartilhada: cfg.casa, incluirTransacoes: true });
+    const [eventos, qtd] = await Promise.all([
+      montarFeed(req.userRow.grupo_ativo, de, ate, { userId: req.userRow.id, casaCompartilhada: cfg.casa, incluirTransacoes: true }),
+      anexos.contarPorCompromisso(supabase, req.userRow.id).catch(() => ({})),
+    ]);
+    for (const e of eventos) if (e.source === 'compromisso' && qtd[e.raw?.id]) e.anexos = qtd[e.raw.id];
     res.json({ eventos });
   } catch (err) { res.status(500).json({ erro: err.message }); }
 });

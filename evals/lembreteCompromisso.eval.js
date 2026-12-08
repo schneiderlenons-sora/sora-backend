@@ -308,6 +308,18 @@ const textoDe = (m) => String(m.texto || '');
   }
   console.log('  ok');
 
+  console.log('── 4b. Descrição no aviso e "1h30 antes" (sugestão de 04/12/2026) ──');
+  {
+    const c = { ...LUCIANO, lembrete_antecedencia: 90, descricao: 'Saída às 17h30.\n\nLocal de encontro:\tcasa paroquial' };
+    eq((await rodarCron({ usuario: USUARIO_JUH, compromissos: [c], instanteUTC: SP('17:29') })).enviados.length, 0, '§4b às 17:29 ainda não');
+    const r = await rodarCron({ usuario: USUARIO_JUH, compromissos: [c], instanteUTC: SP('17:30') });
+    eq(r.enviados.length, 1, '§4b 1h30 antes sai às 17:30');
+    const tudo = JSON.stringify(r.enviados[0] || {});
+    eq(tudo.includes('Saída às 17h30. Local de encontro: casa paroquial'), true, '§4b a descrição vai no aviso');
+    eq(/17h30\.(\\n|\\t)/.test(tudo), false, '⚠️ §4b numa linha só (a Meta recusa quebra de linha)');
+  }
+  console.log('  ok');
+
   console.log('── 5. ⚠️ TERCEIRO RELATO: "10 min antes" sai às 18:50, não às 19:00 ──');
   {
     const r = await rodarCron({ usuario: USUARIO_JUH, compromissos: [LUCIANO], instanteUTC: SP('18:50') });

@@ -184,4 +184,5 @@ async function guardarNoDrive({ userId, path, nome, pasta, icone }) {
   if (error) throw new Error(error.message);
 }
 
-module.exports = { guardarNoDrive, salvarArquivoDrive, buscarArquivosDrive, urlAssinada, intentoBuscaArquivo };
+module.exports = {
+  acharOuCriarQuadro, acharOuCriarSecao, guardarNoDrive, salvarArquivoDrive, buscarArquivosDrive, urlAssinada, intentoBuscaArquivo };

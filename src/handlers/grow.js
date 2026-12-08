@@ -203,6 +203,11 @@ function parseAntecedenciaPt(t) {
     return { minutos: 30, matched: (txt.match(/(?:me\s+)?(?:avis\w+|lembr\w+)?\s*meia\s+hora\s+antes/) || ['meia hora antes'])[0] };
   if (m = txt.match(/(?:(?:me\s+)?(?:avis\w+|lembr\w+)\s+)?(\d{1,2})\s*dias?\s+antes/)) return { minutos: Math.min(+m[1] * 1440, 2880), matched: m[0] };
   if (/\bum\s+dia\s+antes\b/.test(txt)) return { minutos: 1440, matched: (txt.match(/(?:me\s+)?(?:avis\w+|lembr\w+)?\s*um\s+dia\s+antes/) || ['um dia antes'])[0] };
+  // "1h30 antes", "1 hora e meia antes". ⚠️ Com ESPAÇO ("15h 30 min antes") são
+  // duas coisas: o evento às 15h e o aviso 30 min antes. Por isso só colado ou com "e".
+  if (m = txt.match(/(?:(?:me\s+)?(?:avis\w+|lembr\w+)\s+)?(?:com\s+)?\b(\d{1,2}|uma|duas)\s*(?:h(?:oras?)?([0-5]\d)|(?:h|horas?)\s+e\s+(meia|[0-5]?\d))\s*(?:min|minutos?|mins?)?\s+(?:antes|de\s+anteced[êe]ncia)/))
+    return { minutos: Math.min(({ uma: 1, duas: 2 }[m[1]] || +m[1]) * 60 + (m[3] === 'meia' ? 30 : +(m[2] || m[3])), 2880), matched: m[0] };
+  if (m = txt.match(/(?:(?:me\s+)?(?:avis\w+|lembr\w+)\s+)?(?:com\s+)?\b(\d{1,2}|uma|duas)\s*(?:h|horas?)\s+de\s+anteced[êe]ncia/)) return { minutos: Math.min(({ uma: 1, duas: 2 }[m[1]] || +m[1]) * 60, 2880), matched: m[0] };
   if (m = txt.match(/(?:(?:me\s+)?(?:avis\w+|lembr\w+)\s+)?(\d{1,2})\s*(?:h|horas?)\s+antes/)) return { minutos: Math.min(+m[1] * 60, 2880), matched: m[0] };
   if (m = txt.match(/(?:(?:me\s+)?(?:avis\w+|lembr\w+)\s+)?(\d{1,3})\s*(?:min|minutos?|mins?)\s+antes/)) return { minutos: +m[1], matched: m[0] };
   return null;
@@ -214,6 +219,7 @@ function fmtAntecedencia(minutos, temHora) {
   if (minutos === 0)       return 'Te aviso na hora';
   if (minutos % 1440 === 0) { const d = minutos / 1440; return `Te aviso ${d} dia${d > 1 ? 's' : ''} antes`; }
   if (minutos % 60 === 0)   { const h = minutos / 60;  return `Te aviso ${h}h antes`; }
+  if (minutos > 60)         return `Te aviso ${Math.floor(minutos / 60)}h${String(minutos % 60).padStart(2, '0')} antes`;
   return `Te aviso ${minutos} min antes`;
 }
 
@@ -1277,3 +1283,5 @@ module.exports.categoriaTarefa     = categoriaTarefa;
 module.exports.temDataHora         = temDataHora;
 module.exports.prazoTarefa         = prazoTarefa;
 module.exports.termoConsultaNota   = termoConsultaNota;
+module.exports.parseAntecedenciaPt = parseAntecedenciaPt;
+module.exports.fmtAntecedencia     = fmtAntecedencia;

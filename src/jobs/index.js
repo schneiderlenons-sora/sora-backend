@@ -1463,15 +1463,17 @@ async function avisarCompromisso(c, sp) {
   if (suprimir) return 'coberto-pelo-briefing';
 
   const quando = quandoTexto(c, sp.dataStr);
+  // Sempre numa linha só: no template da Meta, quebra de linha derruba o aviso.
+  const desc = require('../services/anexosAgenda').resumoDescricao(c.descricao);
   const txt =
     `📅 *Lembrete de compromisso*\n\n` +
-    `*${c.titulo}*\n🕐 ${quando}${c.local ? `\n📍 ${c.local}` : ''}\n\n` +
+    `*${c.titulo}*\n🕐 ${quando}${c.local ? `\n📍 ${c.local}` : ''}${desc ? `\n📝 ${desc}` : ''}\n\n` +
     `Ver agenda: 🌐 https://www.forsora.com/grow/agenda`;
 
   let r;
   try {
     r = await lembreteDetalhado(phone, txt,
-      `📅 *${c.titulo}* — ${quando}${c.local ? ` · 📍 ${c.local}` : ''}`,
+      `📅 *${c.titulo}* — ${quando}${c.local ? ` · 📍 ${c.local}` : ''}${desc ? ` · ${desc}` : ''}`,
       {
         id: 'loki', aviso: 'compromissos', seed: c.id,
         // ⚠️ {{3}} junta QUANDO + ONDE de propósito: o local é opcional, e
@@ -1479,7 +1481,7 @@ async function avisarCompromisso(c, sp) {
         campos: [
           aberturaDe('loki', 'compromissos', c.id),
           c.titulo,
-          `${quando.charAt(0).toUpperCase()}${quando.slice(1)}${c.local ? ` · ${c.local}` : ''}`,
+          `${quando.charAt(0).toUpperCase()}${quando.slice(1)}${c.local ? ` · ${c.local}` : ''}${desc ? ` · ${desc}` : ''}`,
         ],
       });
   } catch (e) {
@@ -1520,14 +1522,14 @@ cron.schedule('* * * * *', async () => {
   // Os que SE REPETEM (213) vêm à parte, pela próxima data a avisar. Sem piso
   // de data: um que ficou pra trás é pego, expira e anda pra próxima.
   const { data: repetidos, error: errRep } = await supabase.from('compromissos')
-    .select('id, grupo_id, user_id, titulo, hora, local, data, data_fim, intervalo_dias, lembrete_proximo, lembrete_antecedencia, created_at')
+    .select('id, grupo_id, user_id, titulo, descricao, hora, local, data, data_fim, intervalo_dias, lembrete_proximo, lembrete_antecedencia, created_at')
     .eq('lembrete_ativo', true).not('intervalo_dias', 'is', null)
     .lte('lembrete_proximo', amanha2.toISOString().slice(0, 10));
 
   let comuns = supabase.from('compromissos')
     // `created_at` entra aqui pra responder se o briefing de hoje chegou a
     // mencionar este compromisso — ver `services/briefingCobre.js`.
-    .select('id, grupo_id, user_id, titulo, hora, local, data, lembrete_antecedencia, created_at')
+    .select('id, grupo_id, user_id, titulo, descricao, hora, local, data, lembrete_antecedencia, created_at')
     .eq('lembrete_ativo', true).eq('lembrete_enviado', false)
     .gte('data', ontem.toISOString().slice(0, 10))
     .lte('data', amanha2.toISOString().slice(0, 10));
@@ -2509,6 +2511,17 @@ cron.schedule('15 5 * * *', async () => {
   }
 });
 console.log('   • Todo dia 05:15 — contas que se repetem (Negócios)');
+
+// ─────────────────────────────────────────────────────────────────
+// JOB 2A — ARQUIVOS DA AGENDA: apaga os anexos 90 dias depois do compromisso,
+// menos os guardados no Drive. Travas em services/anexosAgenda.js.
+// ─────────────────────────────────────────────────────────────────
+cron.schedule('40 5 * * *', async () => {
+  try {
+    const r = await require('../services/anexosAgenda').limparAnexos(supabase);
+    if (r.arquivos) console.log(`📎 Anexos da Agenda: ${r.arquivos} arquivo(s) vencido(s) apagado(s)`);
+  } catch (e) { console.log('📎 Anexos da Agenda: não rodou —', e.message); }
+});
 
 // ─────────────────────────────────────────────────────────────────
 // JOB 1U — ANIVERSÁRIOS E DATAS COMEMORATIVAS (migration 205)
