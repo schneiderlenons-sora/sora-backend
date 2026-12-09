@@ -17,6 +17,10 @@
 const supabase = require('../db/supabase');
 
 const EMAILS = [
+  // Conta de testes da Sora, a MESMA que a revisão da Apple usa (é vitalícia, e
+  // vitalício não tem Open Finance): sem ela o revisor achava a aba anunciada
+  // na loja trancada. Recusa 5.6, dez/2026.
+  'comercialsora@gmail.com',
   'schneider.lenon.s@gmail.com',
   'schineiderlenon@gmail.com',
   'anamarinalima891@gmail.com',
