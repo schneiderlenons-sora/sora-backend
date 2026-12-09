@@ -231,6 +231,11 @@ router.post('/resetar', auth, async (req, res) => {
       const r = await supabase.rpc('apagar_saude_intima', { p_user_id: user_id, p_tudo: true });
       // PGRST202 = a função ainda não existe (216 não rodada): não há o que apagar.
       if (r.error && r.error.code !== 'PGRST202') return res.status(500).json({ erro: `Falha ao apagar a Saúde: ${r.error.message}` });
+      // Metas de vida (221) também não estão na função da 093.
+      const mv = await supabase.from('metas_vida').delete().eq('user_id', user_id);
+      if (mv.error && !require('../services/metaVida').tabelaFaltando(mv.error)) {
+        return res.status(500).json({ erro: `Falha ao apagar as metas de vida: ${mv.error.message}` });
+      }
     }
 
     res.json({ ok: true, resetado: { financas, negocios, grow, colecoes } });

@@ -1443,4 +1443,220 @@ router.post('/share-config', auth, requireGrow, async (req, res) => {
   } catch (err) { res.status(500).json({ erro: err.message }); }
 });
 
+// ═══════════════════════════════════════════════════════════════════════
+// METAS DE VIDA (migration 221) — "300 dias de treino", "emagrecer 10 kg",
+// "ler 24 livros". Dado da PESSOA (user_id). O progresso sai pronto daqui
+// (services/metaVida.js, eval:meta-vida): o painel só desenha.
+// ═══════════════════════════════════════════════════════════════════════
+const mv = require('../services/metaVida');
+const pesoRegMv = require('../services/pesoRegistro');
+const MV_COLS = 'id, tipo, titulo, icone, cor, alvo, atual, base, unidade, habito_id, peso_inicial, inicio, prazo, concluida_em, ordem, created_at';
+const mvIndisponivel = (res) => res.status(503).json({
+  erro: 'As metas de vida ainda estão sendo liberadas. Tente de novo daqui a pouco.', motivo: 'migration_221',
+});
+const dataSP = (ts) => mv.hojeSP(new Date(ts));
+
+// Tudo o que o cálculo precisa, em poucas consultas (contagem do hábito por
+// `count`, nunca baixando as linhas: 300 dias de treino passariam do limite de
+// 1000 linhas por consulta).
+async function contextoDasMetas(userId, metas, hoje) {
+  const ctx = {};
+  const deHabito = metas.filter((m) => m.tipo === 'habito' && m.habito_id);
+  const ids = [...new Set(deHabito.map((m) => m.habito_id))];
+  if (ids.length) {
+    const [{ data: habs, error: e1 }, { data: hojeRegs, error: e2 }] = await Promise.all([
+      supabase.from('habitos').select('id, nome, icone, cor, intervalo_dias, ativo').eq('user_id', userId).in('id', ids),
+      supabase.from('registros_habito').select('habito_id').in('habito_id', ids).eq('data', hoje).eq('concluido', true),
+    ]);
+    if (e1 || e2) throw e1 || e2;
+    const feitosHoje = new Set((hojeRegs || []).map((r) => r.habito_id));
+    await Promise.all(deHabito.map(async (m) => {
+      const h = (habs || []).find((x) => x.id === m.habito_id);
+      if (!h) { ctx[m.id] = { habito: { existe: false } }; return; }
+      const { count, error } = await supabase.from('registros_habito').select('id', { count: 'exact', head: true })
+        .eq('habito_id', m.habito_id).eq('concluido', true).gte('data', m.inicio).lte('data', hoje);
+      if (error) throw error;
+      ctx[m.id] = { habito: { existe: true, feitos: count || 0, feitoHoje: feitosHoje.has(m.habito_id), ...h } };
+    }));
+  }
+  const dePeso = metas.filter((m) => m.tipo === 'peso');
+  if (dePeso.length) {
+    const desde = dePeso.map((m) => m.inicio).sort()[0];
+    const { data: pts, error } = await supabase.from('pesos').select('data, peso_kg')
+      .eq('user_id', userId).gte('data', desde).lte('data', hoje).order('data').limit(1000);
+    if (error) throw error;
+    for (const m of dePeso) {
+      const meus = (pts || []).filter((p) => p.data >= m.inicio);
+      ctx[m.id] = { pesos: meus, ultimoPeso: meus.length ? meus[meus.length - 1] : null };
+    }
+  }
+  return ctx;
+}
+
+// Monta o card e grava a data de conclusão na 1ª vez que a meta chega lá.
+async function montarMetas(userId, metas, hoje = mv.hojeSP()) {
+  const ctx = await contextoDasMetas(userId, metas, hoje);
+  const agora = new Date().toISOString();
+  const novasConcluidas = [];
+  const out = metas.map((m) => {
+    const progresso = mv.calcularProgresso(m, ctx[m.id] || {}, hoje);
+    const h = ctx[m.id]?.habito;
+    let concluida_em = m.concluida_em;
+    if (progresso.atingida && !concluida_em) { concluida_em = agora; novasConcluidas.push(m.id); }
+    return {
+      ...m, concluida_em, progresso, acabouDeConcluir: novasConcluidas.includes(m.id),
+      habito: h && h.existe ? { id: h.id, nome: h.nome, icone: h.icone, cor: h.cor, ativo: h.ativo !== false } : null,
+    };
+  });
+  if (novasConcluidas.length) {
+    const { error } = await supabase.from('metas_vida').update({ concluida_em: agora })
+      .eq('user_id', userId).in('id', novasConcluidas).is('concluida_em', null);
+    if (error) console.error('[metas-vida] gravar conclusão:', error.message);
+  }
+  return out;
+}
+
+async function metaDaPessoa(id, userId) {
+  const { data, error } = await supabase.from('metas_vida').select(MV_COLS).eq('id', id).eq('user_id', userId).maybeSingle();
+  return { meta: data, error };
+}
+
+async function habitoDaPessoa(id, userId) {
+  const { data, error } = await supabase.from('habitos').select('id').eq('id', id).eq('user_id', userId).maybeSingle();
+  if (error) throw error;
+  return !!data;
+}
+
+router.get('/metas-vida', auth, requireGrow, async (req, res) => {
+  try {
+    const { data, error } = await supabase.from('metas_vida').select(MV_COLS)
+      .eq('user_id', req.userRow.id).order('ordem').order('created_at');
+    if (error) {
+      if (mv.tabelaFaltando(error)) return res.json({ metas: [], indisponivel: true });
+      throw error;
+    }
+    res.json({ metas: await montarMetas(req.userRow.id, data || []), podePeso: temGrowPremium(req.userRow) });
+  } catch (err) { console.error('[metas-vida] listar:', err.message); res.status(500).json({ erro: 'Não foi possível carregar as metas.' }); }
+});
+
+// O que a tela de "Nova meta" oferece: hábitos (com quantas vezes já foram
+// feitos, pra "contar desde que comecei") e o último peso.
+router.get('/metas-vida/opcoes', auth, requireGrow, async (req, res) => {
+  try {
+    const uid = req.userRow.id;
+    const hoje = mv.hojeSP();
+    const { data: habs, error } = await supabase.from('habitos').select('id, nome, icone, cor, intervalo_dias, created_at')
+      .eq('user_id', uid).eq('ativo', true).order('ordem').order('created_at');
+    if (error) throw error;
+    const habitos = await Promise.all((habs || []).map(async (h) => {
+      const { count, error: e } = await supabase.from('registros_habito').select('id', { count: 'exact', head: true })
+        .eq('habito_id', h.id).eq('concluido', true).lte('data', hoje);
+      if (e) throw e;
+      const { data: primeiro } = await supabase.from('registros_habito').select('data')
+        .eq('habito_id', h.id).eq('concluido', true).order('data').limit(1).maybeSingle();
+      const criado = dataSP(h.created_at);
+      return { id: h.id, nome: h.nome, icone: h.icone, cor: h.cor, porVezes: Number(h.intervalo_dias) > 1,
+        feitos: count || 0, desde: primeiro && primeiro.data < criado ? primeiro.data : criado };
+    }));
+    const podePeso = temGrowPremium(req.userRow);
+    let peso = null;
+    if (podePeso) {
+      const { data: ult, error: ep } = await supabase.from('pesos').select('data, peso_kg')
+        .eq('user_id', uid).lte('data', hoje).order('data', { ascending: false }).limit(1).maybeSingle();
+      if (ep) throw ep;
+      peso = ult || null;
+    }
+    res.json({ habitos, peso, podePeso, hoje });
+  } catch (err) { console.error('[metas-vida] opcoes:', err.message); res.status(500).json({ erro: 'Não foi possível carregar as opções.' }); }
+});
+
+router.post('/metas-vida', auth, requireGrow, async (req, res) => {
+  try {
+    const u = req.userRow;
+    const hoje = mv.hojeSP();
+    const v = mv.validarMeta(req.body || {}, { hoje, criando: true, podePeso: temGrowPremium(u) });
+    if (v.erro) return res.status(v.erro.includes('Premium') ? 403 : 400).json({ erro: v.erro });
+    if (v.campos.tipo === 'habito' && !(await habitoDaPessoa(v.campos.habito_id, u.id))) {
+      return res.status(404).json({ erro: 'Hábito não encontrado.' });
+    }
+    const { data: ultimas } = await supabase.from('metas_vida').select('ordem').eq('user_id', u.id).order('ordem', { ascending: false }).limit(1);
+    const { data: nova, error } = await supabase.from('metas_vida').insert({
+      ...v.campos, user_id: u.id, grupo_id: u.grupo_ativo || null, ordem: ((ultimas && ultimas[0]?.ordem) || 0) + 1,
+    }).select(MV_COLS).single();
+    if (error) { if (mv.tabelaFaltando(error)) return mvIndisponivel(res); throw error; }
+    // "Seu peso hoje" digitado na criação vira um registro de peso (Saúde).
+    if (nova.tipo === 'peso' && req.body.registrar_peso === true && nova.inicio === hoje) {
+      const p = pesoRegMv.validarRegistro({ peso_kg: nova.peso_inicial, data: hoje }, hoje);
+      if (!p.erro) {
+        const { error: ep } = await supabase.from('pesos').upsert({ grupo_id: u.grupo_ativo, user_id: u.id, ...p }, { onConflict: 'user_id,data' });
+        if (ep) console.error('[metas-vida] registrar peso:', ep.message);
+      }
+    }
+    const [meta] = await montarMetas(u.id, [nova], hoje);
+    res.json(meta);
+  } catch (err) { console.error('[metas-vida] criar:', err.message); res.status(500).json({ erro: 'Não foi possível criar a meta.' }); }
+});
+
+router.put('/metas-vida/:id', auth, requireGrow, async (req, res) => {
+  try {
+    const u = req.userRow;
+    const { meta, error } = await metaDaPessoa(req.params.id, u.id);
+    if (error) { if (mv.tabelaFaltando(error)) return mvIndisponivel(res); throw error; }
+    if (!meta) return res.status(404).json({ erro: 'Meta não encontrada.' });
+    const b = req.body || {};
+    const junto = { ...meta };
+    for (const k of ['titulo', 'icone', 'cor', 'alvo', 'unidade', 'habito_id', 'peso_inicial', 'inicio', 'prazo']) {
+      if (b[k] !== undefined) junto[k] = b[k];
+    }
+    const v = mv.validarMeta(junto, { criando: false });
+    if (v.erro) return res.status(400).json({ erro: v.erro });
+    const c = v.campos;
+    if (c.tipo === 'habito' && c.habito_id && c.habito_id !== meta.habito_id && !(await habitoDaPessoa(c.habito_id, u.id))) {
+      return res.status(404).json({ erro: 'Hábito não encontrado.' });
+    }
+    const patch = {
+      titulo: c.titulo, icone: c.icone, cor: c.cor, alvo: c.alvo, unidade: c.unidade,
+      habito_id: c.habito_id, peso_inicial: c.peso_inicial, inicio: c.inicio, prazo: c.prazo,
+    };
+    // Mudou a régua? A conclusão é refeita (pode deixar de valer ou valer de novo).
+    if (Number(c.alvo) !== Number(meta.alvo) || c.inicio !== meta.inicio || c.habito_id !== meta.habito_id
+      || Number(c.peso_inicial || 0) !== Number(meta.peso_inicial || 0)) patch.concluida_em = null;
+    const { data: nova, error: eu } = await supabase.from('metas_vida').update(patch)
+      .eq('id', meta.id).eq('user_id', u.id).select(MV_COLS).single();
+    if (eu) throw eu;
+    const [out] = await montarMetas(u.id, [nova]);
+    res.json(out);
+  } catch (err) { console.error('[metas-vida] editar:', err.message); res.status(500).json({ erro: 'Não foi possível salvar a meta.' }); }
+});
+
+// Contagem: { delta: 1 } soma, { delta: -1 } tira.
+router.post('/metas-vida/:id/progresso', auth, requireGrow, async (req, res) => {
+  try {
+    const u = req.userRow;
+    const { meta, error } = await metaDaPessoa(req.params.id, u.id);
+    if (error) { if (mv.tabelaFaltando(error)) return mvIndisponivel(res); throw error; }
+    if (!meta) return res.status(404).json({ erro: 'Meta não encontrada.' });
+    if (meta.tipo !== 'contagem') return res.status(400).json({ erro: 'Essa meta anda sozinha, pelo que você registra.' });
+    const d = mv.aplicarDelta(meta.atual, (req.body || {}).delta);
+    if (d.erro) return res.status(400).json({ erro: d.erro });
+    const patch = { atual: d.atual };
+    if (d.atual < Number(meta.alvo)) patch.concluida_em = null; // desfez: volta a andar
+    const { data: nova, error: eu } = await supabase.from('metas_vida').update(patch)
+      .eq('id', meta.id).eq('user_id', u.id).select(MV_COLS).single();
+    if (eu) throw eu;
+    const [out] = await montarMetas(u.id, [nova]);
+    res.json(out);
+  } catch (err) { console.error('[metas-vida] progresso:', err.message); res.status(500).json({ erro: 'Não foi possível somar.' }); }
+});
+
+router.delete('/metas-vida/:id', auth, requireGrow, async (req, res) => {
+  try {
+    const { data, error } = await supabase.from('metas_vida').delete()
+      .eq('id', req.params.id).eq('user_id', req.userRow.id).select('id');
+    if (error) { if (mv.tabelaFaltando(error)) return mvIndisponivel(res); throw error; }
+    if (!data || !data.length) return res.status(404).json({ erro: 'Meta não encontrada.' });
+    res.json({ ok: true });
+  } catch (err) { console.error('[metas-vida] apagar:', err.message); res.status(500).json({ erro: 'Não foi possível apagar a meta.' }); }
+});
+
 module.exports = router;
