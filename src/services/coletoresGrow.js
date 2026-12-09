@@ -14,6 +14,7 @@
 // Grow em grupos").
 // =====================================================================
 const supabase = require('../db/supabase');
+const hi = require('./habitoIntervalo');
 
 /** Quantos dias tem o intervalo [ini, fim). */
 function diasNoPeriodo(ini, fim) {
@@ -24,9 +25,10 @@ function diasNoPeriodo(ini, fim) {
 
 // ── Hábitos ──────────────────────────────────────────────────────────
 async function coletarHabitos(userId, ini, fim) {
-  const { data: habitos } = await supabase.from('habitos')
-    .select('id, nome').eq('user_id', userId).eq('ativo', true);
-  if (!habitos?.length) return null;
+  const { data: lista } = await supabase.from('habitos')
+    .select('*').eq('user_id', userId).eq('ativo', true);
+  if (!lista?.length) return null;
+  const habitos = await hi.comHistorico(supabase, lista, ini);
 
   const ids = habitos.map((h) => h.id);
   const { data: regs } = await supabase.from('registros_habito')
@@ -41,7 +43,12 @@ async function coletarHabitos(userId, ini, fim) {
   const dias = diasNoPeriodo(ini, fim);
   // "Perfeito" = todo hábito ativo foi marcado em TODOS os dias do período —
   // é o gancho pro "parabéns, treinou/fez tudo todo dia" que o usuário pediu.
-  const perfeito = habitos.length > 0 && habitos.every((h) => (porHabito.get(h.id) || 0) >= dias);
+  // Hábito "a cada X dias" só entra na conta quando era a vez dele.
+  const semanais = habitos.filter((h) => !hi.porIntervalo(h));
+  const espacados = habitos.filter(hi.porIntervalo).map((h) => hi.noPeriodo(h, hi.feitosDe(h, regs), ini, fim));
+  const possiveis = semanais.length * dias + espacados.reduce((s, e) => s + e.possiveis, 0);
+  if (!possiveis) return null;
+  const perfeito = semanais.every((h) => (porHabito.get(h.id) || 0) >= dias) && espacados.every((e) => e.emDia);
   let melhor = null;
   for (const h of habitos) {
     const n = porHabito.get(h.id) || 0;
@@ -51,8 +58,8 @@ async function coletarHabitos(userId, ini, fim) {
   return {
     ativos: habitos.length,
     checkins: feitos.length,
-    possiveis: habitos.length * dias,
-    taxa: habitos.length * dias > 0 ? Math.round((feitos.length / (habitos.length * dias)) * 100) : 0,
+    possiveis,
+    taxa: Math.round((feitos.length / possiveis) * 100),
     perfeito,
     melhorHabito: melhor?.nome || null,
   };

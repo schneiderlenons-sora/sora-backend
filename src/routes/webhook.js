@@ -547,7 +547,9 @@ async function processarMensagem({ phone, mensagem, imageUrl, legendaImg, docInf
 
     // Fast-path do PESO ("peso 80", "peso 80 ontem", "peso 80 10/11"): o
     // formato é estrito, então não precisa esperar a IA classificar como Grow.
-    if (!data && temAcessoGrow(user) && require('../services/pesoRegistro').lerComandoPeso(mensagem)) {
+    // "novo hábito …" também vai direto.
+    if (!data && temAcessoGrow(user) && (require('../services/pesoRegistro').lerComandoPeso(mensagem)
+      || /^\s*(?:sora[,!.:\s]+)?(?:novo|criar|adicionar)\s+h[aá]bito\s+\S/i.test(mensagem))) {
       const ctx = { phone, grupoId: user.grupo_ativo, user, mensagem };
       await require('../handlers/grow')(mensagem, ctx);
       return;

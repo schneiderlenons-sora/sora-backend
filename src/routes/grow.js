@@ -1,6 +1,7 @@
 const express = require('express');
 const router  = express.Router();
 const supabase = require('../db/supabase');
+const hi = require('../services/habitoIntervalo');
 const auth     = require('../middlewares/auth');
 const { enviarTexto } = require('../services/mensageiro');
 const norm = p => p?.replace(/\D/g, '');
@@ -144,7 +145,9 @@ router.get('/habitos/:phone', auth, requireGrow, async (req, res) => {
     let qh = supabase.from('habitos').select('*').eq('user_id', req.userRow.id);
     if (!incluirArquivados) qh = qh.eq('ativo', true);
     qh = qh.order('ordem', { ascending: true }).order('created_at', { ascending: true });
-    const { data: habitos } = await qh;
+    const { data: lista } = await qh;
+    // "A cada X dias": a última vez pode ser mais antiga que a janela pedida.
+    const habitos = await hi.comHistorico(supabase, lista, inicio);
     const { data: registros } = await supabase.from('registros_habito')
       .select('habito_id, data, concluido')
       .eq('user_id', req.userRow.id).gte('data', inicio);
@@ -185,6 +188,32 @@ router.post('/habitos/lembrete', auth, requireGrow, async (req, res) => {
   } catch (err) { res.status(500).json({ erro: err.message }); }
 });
 
+// Campos de "a cada X dias" (migration 220). Devolve { erro } ou { campos }.
+// `atual` = o hábito como está no banco (só na edição).
+async function camposIntervalo(body, atual = null) {
+  if (!('intervalo_dias' in body) && !('intervalo_inicio' in body)) return { campos: {} };
+  const dias = 'intervalo_dias' in body ? body.intervalo_dias : atual?.intervalo_dias;
+  if (dias === null || dias === undefined) {
+    return { campos: atual?.intervalo_dias ? { intervalo_dias: null, intervalo_inicio: null, intervalo_desde: null } : {} };
+  }
+  if (!hi.intervaloValido(dias)) return { erro: `Escolha um intervalo de ${hi.MIN_INTERVALO} a ${hi.MAX_INTERVALO} dias.` };
+  const inicio = body.intervalo_inicio;
+  if (inicio && (!/^\d{4}-\d{2}-\d{2}$/.test(inicio) || Number.isNaN(Date.parse(inicio)))) return { erro: 'Data da próxima vez inválida.' };
+  const campos = { intervalo_dias: dias };
+  if (!atual) return { campos: { ...campos, intervalo_inicio: inicio || humorReg.hojeSP() } };
+  if (inicio || !hi.porIntervalo(atual)) {
+    // Data escolhida à mão: o que já foi marcado (até hoje) não empurra mais ela.
+    const hoje = humorReg.hojeSP();
+    const { data: feitoHoje, error } = await supabase.from('registros_habito')
+      .select('id').eq('habito_id', atual.id).eq('data', hoje).eq('concluido', true).maybeSingle();
+    if (error) throw error;
+    campos.intervalo_inicio = inicio || hoje;
+    campos.intervalo_desde = feitoHoje ? hi.somaDias(hoje, 1) : hoje;
+  }
+  return { campos };
+}
+const ERRO_220 = 'Repetir a cada X dias ainda está sendo liberado. Tente de novo em instantes.';
+
 router.post('/habitos', auth, requireGrow, async (req, res) => {
   try {
     const { nome, descricao, icone, cor, frequencia, dias_semana, horario_lembrete, motivo, tipo, ordem, treino_id, treino_duracao_padrao } = req.body;
@@ -205,8 +234,12 @@ router.post('/habitos', auth, requireGrow, async (req, res) => {
       insert.treino_id = treino_id;
       insert.treino_duracao_padrao = treino_duracao_padrao ?? null;
     }
+    const intervalo = await camposIntervalo(req.body);
+    if (intervalo.erro) return res.status(400).json({ erro: intervalo.erro });
+    Object.assign(insert, intervalo.campos);
     const { data, error } = await supabase.from('habitos').insert(insert).select().single();
     if (error) {
+      if (hi.colunaFaltando(error)) return res.status(503).json({ erro: ERRO_220 });
       console.error('❌ POST /habitos:', error.message);
       // Coluna faltando → migration 015 (motivo/tipo/ordem) não rodou.
       const faltaCol = /column .* does not exist|could not find/i.test(error.message);
@@ -224,7 +257,16 @@ router.put('/habitos/:id', auth, requireGrow, async (req, res) => {
     const allowed = ['nome','descricao','icone','cor','frequencia','dias_semana','horario_lembrete','ativo','motivo','tipo','ordem','treino_id','treino_duracao_padrao'];
     const patch = {};
     for (const k of allowed) if (k in req.body) patch[k] = req.body[k];
+    if ('intervalo_dias' in req.body || 'intervalo_inicio' in req.body) {
+      const { data: atual, error: e1 } = await supabase.from('habitos').select('*').eq('id', req.params.id).eq('user_id', req.userRow.id).maybeSingle();
+      if (e1) throw e1;
+      if (!atual) return res.status(404).json({ erro: 'Hábito não encontrado.' });
+      const intervalo = await camposIntervalo(req.body, atual);
+      if (intervalo.erro) return res.status(400).json({ erro: intervalo.erro });
+      Object.assign(patch, intervalo.campos);
+    }
     const { data, error } = await supabase.from('habitos').update(patch).eq('id', req.params.id).eq('user_id', req.userRow.id).select().maybeSingle();
+    if (error && hi.colunaFaltando(error)) return res.status(503).json({ erro: ERRO_220 });
     if (error) throw error;
     if (!data) return res.status(404).json({ erro: 'Hábito não encontrado.' });
     res.json(data);

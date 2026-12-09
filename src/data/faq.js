@@ -346,6 +346,8 @@ E você comanda muita coisa por aqui mesmo: "fiz academia", "me lembra de X aman
 • "fiz academia"
 • "fiz todos" (marca todos os de hoje)
 
+Tem hábito que não é de toda semana? Diga o intervalo: "novo hábito trocar o filtro a cada 15 dias".
+
 Eu atualizo seu *streak* (sequência) e as conquistas. Ative o lembrete diário na aba Hábitos que eu te cutuco no horário. 🔥`,
   },
   {

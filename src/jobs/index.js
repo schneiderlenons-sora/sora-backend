@@ -17,6 +17,7 @@ const cron = {
 const { venceHoje, lembreteHoje } = require('../services/frequenciaRecorrencia');
 const { CATEGORIA_FATURA } = require('../services/categorizar');
 const supabase  = require('../db/supabase');
+const hi = require('../services/habitoIntervalo');
 const { enviarTexto, enviarLink, enviarImagem } = require('../services/mensageiro');
 const { criarPendente } = require('../services/pendentes');
 const { garantirCarteira } = require('../services/carteiraGarantida');
@@ -966,13 +967,17 @@ cron.schedule('*/15 * * * *', async () => {
     // Marca como processado ANTES de enviar — evita duplicar se reiniciar.
     await supabase.from('users').update({ habito_lembrete_ultimo: sp.dataStr }).eq('id', u.id);
 
-    const { data: habitos } = await supabase.from('habitos')
-      .select('id, nome, dias_semana').eq('user_id', u.id).eq('ativo', true);
-    const doDia = (habitos || []).filter(h => (h.dias_semana || [1,2,3,4,5,6,7]).includes(sp.diaSemana));
+    const { data: lista } = await supabase.from('habitos')
+      .select('*').eq('user_id', u.id).eq('ativo', true);
+    if (!lista?.length) continue;
+    const { data: regs } = await supabase.from('registros_habito')
+      .select('habito_id, concluido, data').eq('user_id', u.id).eq('data', sp.dataStr);
+    // Uma falha ao ler o histórico pula só esta pessoa, não a fila inteira.
+    const habitos = await hi.comHistorico(supabase, lista, sp.dataStr)
+      .catch((e) => { console.error('[lembrete hábitos] histórico:', e.message); return []; });
+    const doDia = habitos.filter((h) => hi.ehDoDia(h, hi.feitosDe(h, regs), sp.dataStr));
     if (!doDia.length) continue; // nada programado pra hoje
 
-    const { data: regs } = await supabase.from('registros_habito')
-      .select('habito_id, concluido').eq('user_id', u.id).eq('data', sp.dataStr);
     const feitos = new Set((regs || []).filter(r => r.concluido).map(r => r.habito_id));
     const pendentes = doDia.filter(h => !feitos.has(h.id)).length;
     if (pendentes === 0) continue; // tudo feito — não precisa lembrar

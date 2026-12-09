@@ -38,6 +38,8 @@ async function getOrCreateLista(grupoId) {
 // cujos campos locais (dia, mês, hora) são os de São Paulo, em qualquer fuso.
 const agoraSP = () => new Date(new Date().toLocaleString('en-US', { timeZone: 'America/Sao_Paulo' }));
 const { hojeSP } = require('../services/pesoRegistro');
+const hi = require('../services/habitoIntervalo');
+const dataCurta = (iso) => iso.split('-').reverse().slice(0, 2).join('/');
 
 async function calcularStreak(habitoId) {
   const { data } = await supabase.from('registros_habito')
@@ -654,18 +656,27 @@ module.exports = async function handleGrow(mensagem, ctx, opts = {}) {
 
   // ── LISTAR (hábitos / tarefas / compras) ────────────────────────────
   if (/^(meus\s+habitos|habitos|meus\s+hábitos|hábitos)$/i.test(msg)) {
-    const { data: habitos } = await supabase.from('habitos')
-      .select('id, nome, icone').eq('user_id', user.id).eq('ativo', true);
-    if (!habitos?.length) {
+    const { data: lista } = await supabase.from('habitos')
+      .select('*').eq('user_id', user.id).eq('ativo', true);
+    if (!lista?.length) {
       await enviarTexto(phone, '🌱 Voce ainda nao tem habitos cadastrados. Crie no painel Grow ou diga: *novo habito beber agua*');
       return;
     }
     const hoje = hojeSP();
     const { data: regs } = await supabase.from('registros_habito')
-      .select('habito_id, concluido').eq('user_id', user.id).eq('data', hoje);
+      .select('habito_id, concluido, data').eq('user_id', user.id).eq('data', hoje);
     const concluidos = new Set((regs || []).filter(r => r.concluido).map(r => r.habito_id));
-    const linhas = habitos.map(h => `${concluidos.has(h.id) ? '✅' : '⬜'} ${h.icone} ${h.nome}`);
-    await enviarTexto(phone, `🌱 *Seus habitos de hoje*\n\n${linhas.join('\n')}\n\nPara marcar: *fiz [nome do habito]*`);
+    // "A cada X dias" que ainda não chegou vai num bloco à parte, com a data.
+    const habitos = await hi.comHistorico(supabase, lista, hoje);
+    const depois = habitos.filter(h => hi.porIntervalo(h) && !hi.ehDoDia(h, hi.feitosDe(h, regs), hoje));
+    const linhas = habitos.filter(h => !depois.includes(h)).map(h => `${concluidos.has(h.id) ? '✅' : '⬜'} ${h.icone} ${h.nome}`);
+    const blocoDepois = depois.map(h => {
+      const prox = hi.proximaData(h, hi.feitosDe(h, regs), hoje);
+      return `${h.icone} ${h.nome} · ${dataCurta(prox)} (${hi.quandoTexto(prox, hoje)})`;
+    });
+    await enviarTexto(phone, `🌱 *Seus habitos de hoje*\n\n${linhas.join('\n') || 'Nada pra hoje.'}`
+      + (blocoDepois.length ? `\n\n📅 *Mais pra frente*\n${blocoDepois.join('\n')}` : '')
+      + '\n\nPara marcar: *fiz [nome do habito]*');
     return;
   }
 
@@ -765,26 +776,33 @@ module.exports = async function handleGrow(mensagem, ctx, opts = {}) {
 
   // ── CRIAR HABITO ────────────────────────────────────────────────────
   if ((m = msg.match(/^(?:novo|criar|adicionar)\s+h[aá]bito\s+(.+)$/i))) {
-    const nome = m[1].trim();
-    const { data: h } = await supabase.from('habitos').insert({
+    const { nome, intervalo } = hi.lerIntervalo(m[1]); // "… a cada 15 dias"
+    const { data: h, error } = await supabase.from('habitos').insert({
       grupo_id: grupoId, user_id: user.id, nome, icone: '🎯', cor: '#7c3aed',
+      ...(intervalo ? { intervalo_dias: intervalo, intervalo_inicio: hojeSP() } : {}),
     }).select().single();
-    await enviarTexto(phone, `🌱 *Habito criado!*\n\n🎯 ${h.nome}\n\nPara marcar como feito hoje: *fiz ${nome}*`);
+    if (error) {
+      console.error('[grow/habito] criar:', error.message);
+      await enviarTexto(phone, '😕 Não consegui criar o hábito agora. Tenta de novo em instantes.');
+      return;
+    }
+    const repete = intervalo ? `\n🔁 A cada ${intervalo} dias, a partir de hoje` : '';
+    await enviarTexto(phone, `🌱 *Habito criado!*\n\n🎯 ${h.nome}${repete}\n\nPara marcar como feito hoje: *fiz ${nome}*`);
     return;
   }
 
   // ── MARCAR TODOS OS HABITOS DE HOJE ─────────────────────────────────
   // Vem ANTES do "fiz [nome]" pra "fiz todos" não cair na busca por nome.
   if (/^(?:fiz|completei|conclu[ií]|terminei|marquei|fechei)\s+(?:todos?|tudo)(?:\s+(?:os\s+)?h[aá]bitos?)?(?:\s+(?:de\s+)?hoje)?$/i.test(msg)) {
-    const diaSemana = (() => { const j = agoraSP().getDay(); return j === 0 ? 7 : j; })();
-    const { data: habitos } = await supabase.from('habitos')
-      .select('id, nome, icone, dias_semana').eq('user_id', user.id).eq('ativo', true);
-    const doDia = (habitos || []).filter(h => (h.dias_semana || [1,2,3,4,5,6,7]).includes(diaSemana));
+    const hoje = hojeSP();
+    const { data: ativos } = await supabase.from('habitos')
+      .select('*').eq('user_id', user.id).eq('ativo', true);
+    const habitos = await hi.comHistorico(supabase, ativos, hoje);
+    const doDia = habitos.filter(h => hi.ehDoDia(h, hi.feitosDe(h, []), hoje));
     if (!doDia.length) {
       await enviarTexto(phone, '🌱 Voce nao tem habitos pra hoje. Crie no painel ou diga: *novo habito beber agua*');
       return;
     }
-    const hoje = hojeSP();
     await supabase.from('registros_habito').upsert(
       doDia.map(h => ({ habito_id: h.id, grupo_id: grupoId, user_id: user.id, data: hoje, concluido: true })),
       { onConflict: 'habito_id,data' }
@@ -798,7 +816,7 @@ module.exports = async function handleGrow(mensagem, ctx, opts = {}) {
   if ((m = msg.match(/^(?:fiz|completei|conclu[ií]|terminei|marquei)\s+(.+)$/i))) {
     const termo = m[1].trim();
     const { data: habitos } = await supabase.from('habitos')
-      .select('id, nome, icone').eq('user_id', user.id).eq('ativo', true)
+      .select('*').eq('user_id', user.id).eq('ativo', true)
       .ilike('nome', `%${termo}%`);
     if (!habitos?.length) {
       await enviarTexto(phone, `❌ Nao encontrei habito com *"${termo}"*.\nCrie com: *novo habito ${termo}*`);
@@ -815,6 +833,10 @@ module.exports = async function handleGrow(mensagem, ctx, opts = {}) {
       { habito_id: habito.id, grupo_id: grupoId, user_id: user.id, data: hoje, concluido: true },
       { onConflict: 'habito_id,data' }
     );
+    if (hi.porIntervalo(habito)) {
+      await enviarTexto(phone, `✅ *${habito.icone} ${habito.nome}* concluido hoje!\n\n📅 Próxima vez: ${dataCurta(hi.somaDias(hoje, habito.intervalo_dias))} (a cada ${habito.intervalo_dias} dias)`);
+      return;
+    }
     const streak = await calcularStreak(habito.id);
     const cauda = streak >= 30 ? ` 🏆 *${streak} dias seguidos!* Voce e uma maquina!`
               : streak >= 14 ? ` 🔥 *${streak} dias seguidos!* Imparavel!`
