@@ -29,6 +29,7 @@ const fmt = (v) => `R$ ${v.toFixed(2).replace('.', ',')}`;
   eq(r.itens[1].hora, '14:30', 'segundos cortados');
   eq(r.itens[2].titulo, 'Ligar pro banco', 'tira o prefixo "Tarefa: "');
   eq(r.itens[2].icone, '☑️', 'ícone de tarefa');
+  eq(r.itens[2].tipo, 'tarefa', 'tipo pro ícone vetorial');
   eq(r.itens[3].detalhe, 'R$ 243,50', 'valor formatado na moeda do grupo');
   eq(r.itens[3].feito, true, 'conta fixa paga sai riscada');
   eq(r.itens[3].conta, true, 'conta fixa é conta');

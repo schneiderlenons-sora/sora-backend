@@ -44,6 +44,8 @@ function itensDeHoje(eventos, { fmt }) {
       const sufixo = e.periodo ? sufixoDoDia(e.periodo.dia, e.periodo.total, e.periodo.intervalo).trim().replace(/^\((.*)\)$/, '$1') : '';
       return {
         id: String(e.id),
+        // `tipo` desenha o ícone VETORIAL do aparelho; `icone` (emoji) é a reserva.
+        tipo: e.source,
         icone: ICONE[e.source],
         titulo: String(e.titulo).replace(PREFIXO, '').trim().slice(0, 60),
         hora: horaCurta(e.hora),
