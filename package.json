@@ -156,7 +156,8 @@
     "eval:meta-vida": "node evals/metaVida.eval.js",
     "eval:humor": "node evals/humorRegistro.eval.js",
     "eval:divisao-compra": "node evals/divisaoCompra.eval.js",
-    "eval:texto-entrada": "node evals/textoEntrada.eval.js"
+    "eval:texto-entrada": "node evals/textoEntrada.eval.js",
+    "eval:widget-dia": "node evals/widgetDia.eval.js"
   },
   "engines": {
     "node": ">=20.0.0"

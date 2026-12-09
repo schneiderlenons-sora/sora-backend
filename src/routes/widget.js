@@ -4,6 +4,9 @@
 //   POST   /codigo          (login do painel) código de conexão, uso único, 5 min
 //   POST   /token           (sem login)       troca o código pela chave do aparelho
 //   GET    /resumo          (chave do widget) o retrato dos widgets
+//   GET    /hoje            (chave do widget) o dia: agenda, tarefas, contas (fase 3)
+//   GET    /habitos         (chave do widget) os hábitos de hoje (fase 3)
+//   POST   /habitos/:id     (chave do widget) { feito, dia } marca ou desmarca
 //   GET    /aparelhos       (login do painel) aparelhos conectados
 //   DELETE /aparelhos/:id   (login do painel) desconecta um aparelho
 //
@@ -22,6 +25,8 @@ const chave = require('../services/widgetChave');
 const { acessoWidget } = require('../config/widgets');
 const { lerDados, montarResumo, FORMATO, TEXTOS } = require('../services/widgetResumo');
 const { hojeSP } = require('../services/vencimentoDivida');
+const dia = require('../services/widgetDia');
+const crypto = require('crypto');
 
 // Retrato pronto por conta: { etag, corpo }. Some num restart — aí só custa
 // refazer uma vez.
@@ -99,6 +104,77 @@ router.get('/resumo', async (req, res) => {
     console.error('[widget] /resumo falhou:', err.message);
     res.status(500).json({ formato: FORMATO, estado: 'indisponivel' });
   }
+});
+
+// ── Fase 3: "Hoje" e "Hábitos" ──────────────────────────────────────────────
+// Sem versão por grupo aqui (Grow é por pessoa, e o gatilho da 201 só olha
+// finanças): o aparelho pergunta a cada hora e a resposta é pequena — o dia
+// de UMA pessoa. O ETag é o hash do corpo: igual → 304, sem corpo.
+
+/** Valida a chave e o plano. Devolve o contexto, ou responde e devolve null. */
+async function contextoDoWidget(req, res) {
+  const m = String(req.get('authorization') || '').match(/^Bearer\s+(\S+)$/i);
+  const ctx = m ? await chave.contexto(supabase, m[1]) : null;
+  if (!ctx) { res.status(401).json({ formato: FORMATO, estado: 'desconectado' }); return null; }
+  const acesso = acessoWidget(ctx);
+  if (!acesso.ok) { res.json({ formato: FORMATO, estado: acesso.motivo }); return null; }
+  if (!ctx.grupo_id) { res.json({ formato: FORMATO, estado: 'sem_grupo' }); return null; }
+  return ctx;
+}
+
+function responderComEtag(req, res, corpo) {
+  const etag = `"d${crypto.createHash('sha1').update(JSON.stringify(corpo)).digest('base64url').slice(0, 20)}"`;
+  res.set('ETag', etag);
+  res.set('Cache-Control', 'private, no-cache');
+  if (req.get('if-none-match') === etag) return res.status(304).end();
+  res.json(corpo);
+}
+
+function falhaDoDia(res, rota, err) {
+  if (faltaMigration(err)) return res.status(503).json({ formato: FORMATO, estado: 'indisponivel' });
+  console.error(`[widget] ${rota} falhou:`, err.message);
+  res.status(500).json({ formato: FORMATO, estado: 'indisponivel' });
+}
+
+router.get('/hoje', async (req, res) => {
+  try {
+    const ctx = await contextoDoWidget(req, res);
+    if (!ctx) return;
+    const hoje = hojeSP();
+    const r = await dia.lerHoje({ grupoId: ctx.grupo_id, userId: ctx.user_id, hoje });
+    responderComEtag(req, res, { formato: FORMATO, estado: 'ok', dia: hoje, ...r });
+  } catch (err) { falhaDoDia(res, '/hoje', err); }
+});
+
+router.get('/habitos', async (req, res) => {
+  try {
+    const ctx = await contextoDoWidget(req, res);
+    if (!ctx) return;
+    const hoje = hojeSP();
+    const r = await dia.lerHabitos({ userId: ctx.user_id, hoje });
+    responderComEtag(req, res, { formato: FORMATO, estado: 'ok', dia: hoje, ...r });
+  } catch (err) { falhaDoDia(res, '/habitos', err); }
+});
+
+// ⚠️ `dia` é o dia que o WIDGET mostrava. Passou da meia-noite com o widget
+// ainda no dia anterior: não marca (seria marcar ontem sem a pessoa saber) e
+// devolve o dia novo pra ele se redesenhar.
+router.post('/habitos/:id', async (req, res) => {
+  try {
+    const ctx = await contextoDoWidget(req, res);
+    if (!ctx) return;
+    const hoje = hojeSP();
+    const { feito, dia: diaDoWidget } = req.body || {};
+    if (typeof feito !== 'boolean' || !/^[0-9a-f-]{36}$/i.test(req.params.id)) {
+      return res.status(400).json({ formato: FORMATO, estado: 'invalido' });
+    }
+    if (diaDoWidget && diaDoWidget !== hoje) {
+      return res.status(409).json({ formato: FORMATO, estado: 'dia_virou', dia: hoje, ...(await dia.lerHabitos({ userId: ctx.user_id, hoje })) });
+    }
+    const r = await dia.marcarHabito({ userId: ctx.user_id, grupoId: ctx.grupo_id, habitoId: req.params.id, dia: hoje, feito });
+    if (r === 'nao_encontrado') return res.status(404).json({ formato: FORMATO, estado: 'nao_encontrado' });
+    res.json({ formato: FORMATO, estado: 'ok', dia: hoje, ...(await dia.lerHabitos({ userId: ctx.user_id, hoje })) });
+  } catch (err) { falhaDoDia(res, 'POST /habitos', err); }
 });
 
 // Lista os aparelhos E diz se a conta pode usar (a tela explica o porquê em vez
