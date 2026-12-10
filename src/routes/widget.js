@@ -7,6 +7,8 @@
 //   GET    /hoje            (chave do widget) o dia: agenda, tarefas, contas (fase 3)
 //   GET    /habitos         (chave do widget) os hábitos de hoje (fase 3)
 //   POST   /habitos/:id     (chave do widget) { feito, dia } marca ou desmarca
+//   GET    /metas           (chave do widget) as metas financeiras (fase 4)
+//   (o "Mês em resumo" da fase 4 vem dentro do /resumo, campo `mes`)
 //   GET    /aparelhos       (login do painel) aparelhos conectados
 //   DELETE /aparelhos/:id   (login do painel) desconecta um aparelho
 //
@@ -26,6 +28,7 @@ const { acessoWidget } = require('../config/widgets');
 const { lerDados, montarResumo, FORMATO, TEXTOS } = require('../services/widgetResumo');
 const { hojeSP } = require('../services/vencimentoDivida');
 const dia = require('../services/widgetDia');
+const metas = require('../services/widgetMetas');
 const crypto = require('crypto');
 
 // Retrato pronto por conta: { etag, corpo }. Some num restart — aí só custa
@@ -154,6 +157,18 @@ router.get('/habitos', async (req, res) => {
     const r = await dia.lerHabitos({ userId: ctx.user_id, hoje });
     responderComEtag(req, res, { formato: FORMATO, estado: 'ok', dia: hoje, ...r });
   } catch (err) { falhaDoDia(res, '/habitos', err); }
+});
+
+// ── Fase 4: "Meta" ──────────────────────────────────────────────────────────
+// Mesma regra da aba Metas (guardado + investido). Sem versão por grupo (a 201
+// não olha `metas`): pergunta a cada hora, ETag pelo hash do corpo.
+router.get('/metas', async (req, res) => {
+  try {
+    const ctx = await contextoDoWidget(req, res);
+    if (!ctx) return;
+    const r = await metas.lerMetas(ctx.grupo_id);
+    responderComEtag(req, res, { formato: FORMATO, estado: 'ok', ...r });
+  } catch (err) { falhaDoDia(res, '/metas', err); }
 });
 
 // ⚠️ `dia` é o dia que o WIDGET mostrava. Passou da meia-noite com o widget

@@ -30,7 +30,8 @@ const FORMATO = 1;
 // aparelho manda o ETag antigo, recebe 304 e fica com o texto velho até o dado
 // da conta mudar. (2 = Livre diz se quem manda é o limite ou o caixa, nov/2026.)
 // (3 = valor da fatura que não cabia no widget Android.)
-const TEXTOS = 3;
+// (4 = entrou o "Mês em resumo", fase 4, dez/2026.)
+const TEXTOS = 4;
 
 // ⚠️ ANDROID ATÉ O BUILD 15: o widget do cartão escolhe a fonte pela QUANTIDADE
 // de caracteres (até 11 → grande). "R$ 1.291,24" não cabia, o Android quebrava
@@ -256,6 +257,34 @@ function contas({ recorrencias, vinculadas, ajustes, pendentesTx, dividas, fatur
   };
 }
 
+// ── Mês em resumo (fase 4) ──────────────────────────────────────────────────
+// ⚠️ Os números são os do DASHBOARD (`calcularResumo`: receitas, gastos e o
+// saldo = receitas − gastos). Nenhuma regra nova aqui, só o texto e o tamanho
+// das barras (a maior das duas é a barra cheia).
+const MESES = ['Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho', 'Julho',
+  'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro'];
+function mes({ receitas, gastos, hoje, fmts }) {
+  const entrou = cent(Math.max(0, Number(receitas) || 0));
+  const saiu = cent(Math.max(0, Number(gastos) || 0));
+  const saldo = cent(entrou - saiu);
+  const maior = Math.max(entrou, saiu);
+  const parte = (v) => (maior > 0 ? Math.round((v / maior) * 1000) / 1000 : 0);
+  const semSimbolo = (v) => fmts.inteiro(v).replace(fmts.simbolo, '').trim();
+  return {
+    nome: MESES[partes(hoje).m - 1],
+    titulo: 'Saldo do mês',
+    entrou, saiu, saldo,
+    negativo: saldo < 0,
+    // O sinal de menos é o tipográfico (U+2212), como no Livre.
+    saldo_txt: saldo < 0 ? `−${fmts.inteiro(Math.ceil(-saldo))}` : fmts.inteiro(saldo),
+    entrou_txt: semSimbolo(entrou),
+    saiu_txt: semSimbolo(saiu),
+    parte_entrou: parte(entrou),
+    parte_saiu: parte(saiu),
+    oculto_txt: `${fmts.simbolo} ••••`,
+  };
+}
+
 // ── Cartões ─────────────────────────────────────────────────────────────────
 function cartoes({ faturas, hoje }) {
   return (faturas || []).map((f) => {
@@ -318,6 +347,7 @@ function montarResumo(d, { agora = new Date(), versao = '' } = {}) {
       pendentesTx: d.pendentesTx, dividas: d.dividas, faturasBase, nomesCartao: cartoesNomes, hoje, fmts,
     }),
     cartoes: cartoes({ faturas: d.faturas, hoje }),
+    mes: mes({ receitas: d.receitasMes, gastos: d.gastosMes, hoje, fmts }),
   };
 }
 
@@ -407,8 +437,8 @@ async function lerDados(grupoId, { metaMensal = null } = {}) {
   return {
     base: w.base, wallets: w.wallets, recorrencias, dividas, faturas, pendentesTx,
     vinculadas: va.vinculadas, ajustes: va.ajustes,
-    gastosMes: resumo ? resumo.gastos : 0, metaMensal,
+    gastosMes: resumo ? resumo.gastos : 0, receitasMes: resumo ? resumo.receitas : 0, metaMensal,
   };
 }
 
-module.exports = { montarResumo, lerDados, faturaNaBase, quando, atrasoTexto, iconeDaConta, FORMATO, TEXTOS };
+module.exports = { montarResumo, lerDados, faturaNaBase, quando, atrasoTexto, iconeDaConta, mes, FORMATO, TEXTOS };
