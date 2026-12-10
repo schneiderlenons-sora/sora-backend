@@ -96,6 +96,44 @@ eq(usaValorPago({ tipo: 'parcelamento', valor_parcela: null, parcelas_total: nul
 eq(saldoDaDivida({ ...oculos, ajuste_pagamentos: 6.5 }), 187, 'usa ajuste_pagamentos anexado');
 eq(proximaParcela({ ...oculos, ajuste_pagamentos: 6.5 }), 187, 'próxima com ajuste anexado');
 
+// ── 9. Saldo devedor INFORMADO pela pessoa (Breno, financiamento SAC) ───────
+{
+  const { saldoInformado, saldoDepoisDoPagamento } = require('../src/services/saldoDivida');
+  // Financiamento imobiliário: 360 parcelas, 60 pagas, banco diz 250.000 hoje.
+  const breno = { tipo: 'financiamento', of_id: null, saldo_devedor: 250000, valor_total: 300000,
+    valor_parcela: 3300, parcelas_total: 360, parcelas_pagas: 60 };
+  eq(saldoInformado(breno), true, 'manual com saldo: informado');
+  eq(saldoDaDivida(breno), 250000, 'saldo = o informado, não 300 × 3.300');
+  // SAC: amortização constante = 250.000 / 300 = 833,33 por parcela.
+  eq(saldoDepoisDoPagamento(breno, 61), 249166.67, 'paga 1: cai 1/300 (amortização do SAC)');
+  eq(saldoDepoisDoPagamento(breno, 62), 248333.33, 'antecipa 2: cai 2/300');
+  eq(saldoDepoisDoPagamento(breno, 60), null, 'juros de atraso (contagem parada): não mexe');
+  eq(saldoDepoisDoPagamento(breno, 360), 0, 'última parcela: zera');
+  eq(saldoDepoisDoPagamento(breno, 400), 0, 'contagem passou do total: zera, nunca negativo');
+  // SAC de verdade: 120.000 em 120×, tabela do banco mês a mês.
+  let d = { ...breno, saldo_devedor: 120000, parcelas_total: 120, parcelas_pagas: 0 };
+  for (let k = 1; k <= 120; k++) {
+    const novo = saldoDepoisDoPagamento(d, k);
+    d = { ...d, saldo_devedor: novo, parcelas_pagas: k };
+  }
+  eq(d.saldo_devedor, 0, 'SAC 120×: termina em zero');
+  d = { ...breno, saldo_devedor: 120000, parcelas_total: 120, parcelas_pagas: 0 };
+  for (let k = 1; k <= 30; k++) d = { ...d, saldo_devedor: saldoDepoisDoPagamento(d, k), parcelas_pagas: k };
+  eq(Math.abs(d.saldo_devedor - 90000) < 0.05, true, 'SAC: depois de 30 de 120, saldo 90.000 (como no banco)');
+  // Fora da regra
+  eq(saldoInformado({ ...breno, of_id: 'x' }), false, 'Open Finance: nunca é "informado"');
+  eq(saldoDepoisDoPagamento({ ...breno, of_id: 'x' }, 61), null, 'Open Finance: pagamento não mexe no saldo do banco');
+  eq(saldoInformado({ ...breno, saldo_devedor: null }), false, 'sem saldo: fora');
+  eq(saldoDepoisDoPagamento({ ...breno, saldo_devedor: null }, 61), null, 'sem saldo: não mexe');
+  eq(saldoDepoisDoPagamento({ ...breno, parcelas_total: null }, 61), null, 'sem total de parcelas: saldo fica como informado');
+  eq(saldoDepoisDoPagamento({ ...breno, parcelas_pagas: 360 }, 361), null, 'já sem parcelas: não mexe');
+  // Parcelamento manual com saldo informado: o saldo informado manda e o
+  // "pago a mais" (Tatiane) sai de cena, sem dobrar a conta.
+  const parc = { ...oculos, saldo_devedor: 150 };
+  eq(usaValorPago(parc), false, 'parcelamento com saldo informado: sem ajuste do valor pago');
+  eq(saldoDaDivida(parc, 6.5), 150, 'parcelamento com saldo informado: vale o informado');
+}
+
 if (falhas.length) {
   console.log(`✗ saldoDivida: ${falhas.length} de ${casos} falharam`);
   falhas.forEach((f) => console.log('  ✗', f));

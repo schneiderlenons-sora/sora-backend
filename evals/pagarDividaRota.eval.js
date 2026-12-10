@@ -57,7 +57,7 @@ function bancoFalso(tabelas, cfg) {
   return { db: { from }, log };
 }
 
-async function pagar({ divida, transacoes = [], pagamentos = [], corpo, cfg = {} }) {
+async function pagar({ divida, transacoes = [], pagamentos = [], corpo, cfg = {}, rota = '/:id/pagar', metodo = 'post' }) {
   const tabelas = { dividas: [divida], transacoes, divida_pagamentos: pagamentos };
   const { db, log } = bancoFalso(tabelas, cfg);
   const debitos = [];
@@ -74,7 +74,7 @@ async function pagar({ divida, transacoes = [], pagamentos = [], corpo, cfg = {}
   }
   const router = require(path.join(RAIZ, 'src/routes/dividas.js'));
   Module._load = origLoad;
-  const camada = router.stack.find((c) => c.route?.path === '/:id/pagar' && c.route?.methods?.post);
+  const camada = router.stack.find((c) => c.route?.path === rota && c.route?.methods?.[metodo]);
   const h = camada.route.stack[camada.route.stack.length - 1].handle;
   let status = 200, json = null;
   const res = { status(s) { status = s; return res; }, json(j) { json = j; return res; } };
@@ -153,6 +153,40 @@ const TX = (extra = {}) => ({ id: 't1', grupo_id: 'g1', tipo: 'Gasto', valor: 72
   eq(r.status, 200, '8. sem a 190 ainda registra');
   eq(r.json.semVinculo, true, '8. e avisa que ficou sem vínculo');
   eq(r.debitos.length, 0, '8. e continua sem debitar');
+
+  // 9. SALDO DEVEDOR INFORMADO (Breno, financiamento SAC): cai na proporção.
+  const FIN = (extra = {}) => DIV({ tipo: 'financiamento', valor_parcela: 3300, parcelas_total: 360, parcelas_pagas: 60,
+    saldo_devedor: 250000, ...extra });
+  r = await pagar({ divida: FIN(), corpo: { valor: 3412.5 } });
+  eq(r.status, 200, '9. responde 200');
+  eq(r.tabelas.dividas[0].saldo_devedor, 249166.67, '9. saldo informado cai 1/300 (SAC)');
+  eq(r.tabelas.dividas[0].parcelas_pagas, 61, '9. conta a parcela como sempre');
+  r = await pagar({ divida: FIN(), corpo: { valor: 150, tipo: 'juros_atraso' } });
+  eq(r.tabelas.dividas[0].saldo_devedor, 250000, '9A. juros de atraso não mexe no saldo');
+  r = await pagar({ divida: FIN({ parcelas_pagas: 359 }), corpo: { valor: 900 } });
+  eq(r.tabelas.dividas[0].saldo_devedor, 0, '9B. última parcela: saldo zera');
+  eq(r.json.quitada, true, '9B. e quita');
+  r = await pagar({ divida: DIV(), corpo: { valor: 720.34 } });
+  const patchSem = (r.log.updates.find((u) => u.tabela === 'dividas') || {}).patch || {};
+  ok(!('saldo_devedor' in patchSem), '9C. dívida sem saldo informado: o pagamento não grava saldo');
+  r = await pagar({ divida: FIN({ of_id: 'of-1' }), corpo: { valor: 3300 } });
+  eq(r.tabelas.dividas[0].saldo_devedor, 250000, '9D. Open Finance: saldo do banco intacto');
+
+  // 10. PUT: informar, apagar e recusar o saldo.
+  r = await pagar({ divida: DIV(), corpo: { saldo_devedor: 180000.456 }, rota: '/:id', metodo: 'put' });
+  eq(r.status, 200, '10. informar saldo: 200');
+  eq(r.tabelas.dividas[0].saldo_devedor, 180000.46, '10. grava o saldo (centavos)');
+  r = await pagar({ divida: FIN(), corpo: { saldo_devedor: null }, rota: '/:id', metodo: 'put' });
+  eq(r.tabelas.dividas[0].saldo_devedor, null, '10A. apagar: volta à conta das parcelas');
+  r = await pagar({ divida: DIV(), corpo: { saldo_devedor: -5 }, rota: '/:id', metodo: 'put' });
+  eq(r.status, 400, '10B. saldo negativo: 400');
+  r = await pagar({ divida: DIV(), corpo: { saldo_devedor: 'abc' }, rota: '/:id', metodo: 'put' });
+  eq(r.status, 400, '10C. saldo que não é número: 400');
+  r = await pagar({ divida: FIN({ of_id: 'of-1' }), corpo: { saldo_devedor: 1 }, rota: '/:id', metodo: 'put' });
+  eq(r.tabelas.dividas[0].saldo_devedor, 250000, '10D. Open Finance: PUT não troca o saldo do banco');
+  r = await pagar({ divida: DIV(), corpo: { titulo: 'Novo nome' }, rota: '/:id', metodo: 'put' });
+  const patchTit = (r.log.updates.find((u) => u.tabela === 'dividas') || {}).patch || {};
+  ok(!('saldo_devedor' in patchTit), '10E. editar só o título não mexe no saldo');
 
   if (falhas.length) {
     console.error(`✗ ${falhas.length} falha(s):`);

@@ -71,6 +71,43 @@ function proximaParcela(d, ajuste = d?.ajuste_pagamentos) {
   return cent(Math.min(parcela, saldo));
 }
 
+// ── SALDO DEVEDOR INFORMADO PELA PESSOA (dívida manual) ─────────────────────
+// Relato (Breno, dez/2026): financiamento imobiliário com parcela que muda a
+// cada mês (SAC). "Parcelas que faltam × parcela" dava um saldo errado, e não
+// havia onde pôr o saldo que o banco mostra.
+//
+// Agora a pessoa informa o SALDO DEVEDOR de hoje (mesma coluna `saldo_devedor`
+// do Open Finance, migration 155) numa dívida MANUAL. Ele passa a valer no
+// lugar da conta das parcelas e, a cada parcela paga, cai na PROPORÇÃO das
+// parcelas que faltam: saldo × (faltam depois ÷ faltam antes). É a
+// amortização constante do SAC (o saldo cai saldo ÷ parcelas restantes por
+// mês, seja qual for o juro). Correção (TR/IPCA) o banco aplica e a Sora não
+// sabe: a pessoa atualiza o saldo quando quiser.
+//
+// ⚠️ Dívida do OPEN FINANCE (`of_id`) NUNCA: o saldo é do banco e o sync o
+// reescreve. Nas 145 dívidas do OF em que o "minhas dívidas" do WhatsApp mostra
+// número diferente do painel, NADA muda aqui (medido em 10/12/2026: 0 dívidas
+// manuais tinham saldo informado).
+/** Dívida manual com saldo devedor informado pela pessoa? */
+function saldoInformado(d) {
+  return !!d && !d.of_id && d.saldo_devedor != null && d.saldo_devedor !== '' && Number.isFinite(Number(d.saldo_devedor));
+}
+
+/**
+ * Saldo informado depois de um pagamento que leva a contagem a `novasPagas`.
+ * `null` = não mexe (sem saldo informado, sem total de parcelas, ou a
+ * contagem não andou — juros de atraso).
+ */
+function saldoDepoisDoPagamento(d, novasPagas) {
+  if (!saldoInformado(d)) return null;
+  const total = Number(d.parcelas_total) || 0;
+  const antes = Math.max(0, total - (Number(d.parcelas_pagas) || 0));
+  if (!total || antes <= 0) return null;
+  const depois = Math.max(0, total - (Number(novasPagas) || 0));
+  if (depois >= antes) return null;
+  return cent(Number(d.saldo_devedor) * depois / antes);
+}
+
 /**
  * Busca os pagamentos e devolve `{ [divida_id]: ajuste }` só das dívidas em que
  * a regra vale (as outras nem entram na consulta). Erro de leitura → `{}`:
@@ -101,4 +138,4 @@ async function anexarAjuste(dividas, opts = {}) {
   return dividas;
 }
 
-module.exports = { usaValorPago, ajusteDosPagamentos, saldoDaDivida, proximaParcela, ajustePorDivida, anexarAjuste };
+module.exports = { usaValorPago, ajusteDosPagamentos, saldoDaDivida, proximaParcela, ajustePorDivida, anexarAjuste, saldoInformado, saldoDepoisDoPagamento };

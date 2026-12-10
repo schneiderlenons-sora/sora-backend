@@ -17,7 +17,7 @@
 // Pura (sem banco) — travada em `eval:resumo-dividas`.
 // =============================================================================
 const { proximoVencimento, emAtraso, hojeSP } = require('./vencimentoDivida');
-const { usaValorPago, saldoDaDivida } = require('./saldoDivida');
+const { usaValorPago, saldoDaDivida, saldoInformado } = require('./saldoDivida');
 
 const MAX_LISTADAS = 6;
 const cent = (v) => Math.round((Number(v) || 0) * 100) / 100;
@@ -25,6 +25,8 @@ const ddmm = (iso) => `${iso.slice(8, 10)}/${iso.slice(5, 7)}`;
 
 /** Quanto falta pagar — MESMA conta do "minhas dívidas". */
 function saldoDevedor(d) {
+  // Saldo informado pela pessoa numa dívida manual (saldoDivida.js).
+  if (saldoInformado(d)) return cent(Number(d.saldo_devedor));
   // Parcelamento manual pago a mais/a menos (services/saldoDivida.js). Só com
   // o ajuste anexado por `lerDividas`; sem ele, a conta de sempre.
   if (Number(d.ajuste_pagamentos) && usaValorPago(d)) return cent(saldoDaDivida(d));

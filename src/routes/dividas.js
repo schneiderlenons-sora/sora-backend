@@ -12,7 +12,20 @@ const { categoriaDoPagamento, resolverCategoriaDivida, faltaColunaCategoria } = 
 const { diaSP } = require('../services/consultaParcela');
 // Parcelamento manual: o saldo conta o VALOR pago, não só quantas parcelas
 // (relato da Tatiane, dez/2026). Nunca vale pra dívida do Open Finance.
-const { anexarAjuste, ajustePorDivida, usaValorPago, saldoDaDivida, proximaParcela } = require('../services/saldoDivida');
+const { anexarAjuste, ajustePorDivida, usaValorPago, saldoDaDivida, proximaParcela, saldoInformado, saldoDepoisDoPagamento } = require('../services/saldoDivida');
+
+/**
+ * Saldo devedor que a PESSOA informa numa dívida manual (ver saldoDivida.js).
+ * `valor`: undefined = não veio no pedido; null = apagar; número > 0 = gravar.
+ */
+function lerSaldoInformado(body) {
+  if (!body || !('saldo_devedor' in body)) return { ok: true, valor: undefined };
+  const v = body.saldo_devedor;
+  if (v === null || v === '') return { ok: true, valor: null };
+  const n = Number(v);
+  if (!Number.isFinite(n) || n <= 0 || n >= 1e10) return { ok: false };
+  return { ok: true, valor: Math.round(n * 100) / 100 };
+}
 
 const norm = p => p?.replace(/\D/g, '');
 
@@ -267,6 +280,8 @@ router.post('/', auth, exigirPermissao('admin', 'escrita'), async (req, res) => 
 
     if (!titulo?.trim()) return res.status(400).json({ erro: 'Título obrigatório.' });
     if (!valor_total || valor_total <= 0) return res.status(400).json({ erro: 'Valor total inválido.' });
+    const saldoInf = lerSaldoInformado(req.body);
+    if (!saldoInf.ok) return res.status(400).json({ erro: 'Saldo devedor inválido.' });
 
     // Categoria (migration 198): só nome que existe na lista de despesas do
     // grupo, gravado com a grafia oficial. Vazia = "Dívidas", como antes.
@@ -300,6 +315,7 @@ router.post('/', auth, exigirPermissao('admin', 'escrita'), async (req, res) => 
     };
     if (imagem_url) payload.imagem_url = imagem_url;
     if (categoria) payload.categoria = categoria;
+    if (saldoInf.valor != null) payload.saldo_devedor = saldoInf.valor;
     Object.assign(payload, extrasConsorcio);
 
     // `imagem_url` é coluna nova (migration 088). Se ainda não rodou, remove e
@@ -383,6 +399,18 @@ router.put('/:id', auth, exigirPermissao('admin', 'escrita'), async (req, res) =
     // Campos do consórcio (migration 125) — ver `camposConsorcio`.
     const extrasConsorcio = camposConsorcio(req.body);
     Object.assign(patch, extrasConsorcio);
+
+    // Saldo devedor informado pela pessoa (saldoDivida.js). ⚠️ Só em dívida
+    // MANUAL: na do Open Finance o saldo é do banco e o sync o reescreve.
+    const saldoInf = lerSaldoInformado(req.body);
+    if (!saldoInf.ok) return res.status(400).json({ erro: 'Saldo devedor inválido.' });
+    if (saldoInf.valor !== undefined) {
+      const { data: atual, error: eAtual } = await supabase.from('dividas')
+        .select('of_id').eq('id', req.params.id).eq('grupo_id', req.grupoId).maybeSingle();
+      if (eAtual) return res.status(500).json({ erro: eAtual.message });
+      if (!atual) return res.status(404).json({ erro: 'Dívida não encontrada.' });
+      if (!atual.of_id) patch.saldo_devedor = saldoInf.valor;
+    }
     patch.updated_at = new Date().toISOString();
 
     const upd = () => supabase.from('dividas').update(patch).eq('id', req.params.id).eq('grupo_id', req.grupoId).select().single();
@@ -589,12 +617,17 @@ router.post('/:id/pagar', auth, exigirPermissao('admin', 'escrita'), async (req,
     }
     const dataQuitacao = novoStatus === 'quitada' ? new Date().toISOString().slice(0, 10) : null;
 
+    // Saldo devedor informado pela pessoa: cai na proporção das parcelas que
+    // faltam (saldoDivida.js). null = não mexe.
+    const novoSaldo = doBanco ? null : saldoDepoisDoPagamento(divida, novasPagas);
+
     const atualizada = doBanco
       ? divida
       : (await supabase.from('dividas').update({
           parcelas_pagas: novasPagas,
           status:         novoStatus,
           data_quitacao:  dataQuitacao,
+          ...(novoSaldo != null ? { saldo_devedor: novoSaldo } : {}),
           updated_at:     new Date().toISOString(),
         }).eq('id', req.params.id).select().single()).data;
 
@@ -634,6 +667,8 @@ router.post('/:id/quitar', auth, exigirPermissao('admin', 'escrita'), async (req
     if (restantes > 0 && usaValorPago(divida)) {
       try { saldoLocal = saldoDaDivida(divida, (await ajustePorDivida([divida], { supabase }))[divida.id] || 0); } catch { /* conta antiga */ }
     }
+    // Saldo informado pela pessoa (dívida manual): é ele o valor de quitação.
+    if (saldoInformado(divida)) saldoLocal = Number(divida.saldo_devedor);
     const valorQuitacao = parseFloat(valor) || saldoLocal;
 
     await supabase.from('divida_pagamentos').insert({

@@ -10,7 +10,7 @@ const { categoriaDoPagamento, lerCategoriaDivida } = require('../services/catego
 const { formatadorDoGrupo } = require('../services/moeda');
 // Parcelamento manual pago a mais/a menos: o saldo conta o VALOR pago (a mesma
 // regra do painel). Dívida do Open Finance fica de fora — ver saldoDivida.js.
-const { usaValorPago, ajustePorDivida, saldoDaDivida, proximaParcela } = require('../services/saldoDivida');
+const { usaValorPago, ajustePorDivida, saldoDaDivida, proximaParcela, saldoInformado, saldoDepoisDoPagamento } = require('../services/saldoDivida');
 const ajusteDe = async (d) => {
   if (!usaValorPago(d)) return 0;
   try { return (await ajustePorDivida([d], { supabase }))[d.id] || 0; } catch { return 0; }
@@ -161,9 +161,12 @@ module.exports = async function handleDividas(data, ctx) {
     try { ajustes = await ajustePorDivida(dividas, { supabase }); } catch { /* conta de sempre */ }
     const linhas = dividas.map(d => {
       const restantes = Math.max(0, (d.parcelas_total || 0) - (d.parcelas_pagas || 0));
-      const saldo = ajustes[d.id] && usaValorPago(d)
-        ? saldoDaDivida(d, ajustes[d.id])
-        : restantes * (d.valor_parcela || 0) || d.valor_total;
+      // Saldo informado pela pessoa (dívida manual) vale primeiro. ⚠️ Só ele:
+      // o saldo do Open Finance aqui segue a conta de sempre (decisão à parte).
+      const saldo = saldoInformado(d) ? Number(d.saldo_devedor)
+        : ajustes[d.id] && usaValorPago(d)
+          ? saldoDaDivida(d, ajustes[d.id])
+          : restantes * (d.valor_parcela || 0) || d.valor_total;
       totalDevido += saldo;
       const sino = d.lembretes_ativos ? '🔔' : '🔕';
       const venc = d.dia_vencimento ? ` · dia ${d.dia_vencimento}` : '';
@@ -215,6 +218,8 @@ module.exports = async function handleDividas(data, ctx) {
     const quitouPeloValor = usaValorPago(divida) && novasPagas < total && !!ajusteDepois
       && saldoDaDivida(depois, ajusteDepois) <= 0.009;
     const quitada = (total > 0 && novasPagas >= total) || quitouPeloValor;
+    // Saldo informado pela pessoa: cai na proporção das parcelas (saldoDivida.js).
+    const novoSaldo = saldoDepoisDoPagamento(divida, novasPagas);
 
     await supabase.from('divida_pagamentos').insert({
       divida_id:      divida.id,
@@ -229,6 +234,7 @@ module.exports = async function handleDividas(data, ctx) {
       parcelas_pagas: novasPagas,
       status:         quitada ? 'quitada' : divida.status,
       data_quitacao:  quitada ? new Date().toISOString().slice(0, 10) : null,
+      ...(novoSaldo != null ? { saldo_devedor: novoSaldo } : {}),
       updated_at:     new Date().toISOString(),
     }).eq('id', divida.id);
 
@@ -241,6 +247,8 @@ module.exports = async function handleDividas(data, ctx) {
     } else {
       const restantes = total > 0 ? total - novasPagas : null;
       const saldo = restantes == null ? null
+        : novoSaldo != null ? novoSaldo
+        : saldoInformado(divida) ? Number(divida.saldo_devedor)
         : (ajusteDepois && usaValorPago(divida)) ? saldoDaDivida(depois, ajusteDepois)
           : restantes * (divida.valor_parcela || 0);
       const partes = [
@@ -275,6 +283,7 @@ module.exports = async function handleDividas(data, ctx) {
     const restantes = Math.max(0, (divida.parcelas_total || 0) - (divida.parcelas_pagas || 0));
     const ajusteQ = restantes > 0 ? await ajusteDe(divida) : 0;
     const valorQuitacao = parseFloat(data.valor)
+      || (saldoInformado(divida) ? Number(divida.saldo_devedor) : null)
       || (ajusteQ ? saldoDaDivida(divida, ajusteQ) : (restantes * (divida.valor_parcela || 0)));
 
     await supabase.from('divida_pagamentos').insert({
