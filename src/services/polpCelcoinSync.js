@@ -3400,7 +3400,13 @@ async function sincronizarConsentimento(consentId, { dias = 90 } = {}) {
     }
 
     // 2. CONTAS → wallet + transações
-    for (const raw of await listaOuFalha('contas', () => celcoin.listarContas(consentId))) {
+    // ⚠️ CONEXÃO SÓ DE CARTÃO (escopoConexaoOF): não pergunta pelas contas.
+    // Sem conta no consentimento, a lista pode voltar 403 — e recusa aborta o
+    // sync inteiro. Só pula quando o PROVEDOR confirma que é só cartão; lista
+    // de produtos ausente ou desconhecida lê as contas como sempre.
+    const soCartao = require('./escopoConexaoOF').ehSoCartao(consent && consent.products);
+    if (soCartao) relatorio.avisos.push('conexão só de cartão: contas não consultadas');
+    for (const raw of soCartao ? [] : await listaOuFalha('contas', () => celcoin.listarContas(consentId))) {
       try {
         const n = normalizeConta(raw, conexao.instituicao);
         const walletNome = await upsertWallet(grupoId, userId, n, n.saldo, consentId, { empresarial });

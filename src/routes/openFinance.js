@@ -298,6 +298,18 @@ router.post('/conectar', auth, exigirAcesso, exigirConfigurado, exigirPermissao(
     const { institution_id, cpf, cnpj, instituicao_nome, credenciais } = req.body || {};
     if (!institution_id) return res.status(400).json({ erro: 'Escolha um banco (institution_id).' });
 
+    // O que conectar e desde quando trazer (escopoConexaoOF). Validado ANTES de
+    // qualquer chamada ao provedor: pedido inválido não pode virar consentimento.
+    const escopoOF = require('../services/escopoConexaoOF');
+    const { validarImportarDesde } = require('../services/importarDesde');
+    const { hojeSP } = require('../services/vencimentoDivida');
+    const esc = escopoOF.lerEscopo(req.body && req.body.escopo);
+    if (!esc.ok) return res.status(400).json({ erro: esc.erro });
+    const corte = escopoOF.lerDesdeAoConectar(req.body && req.body.importar_desde,
+      { hoje: hojeSP(), validar: validarImportarDesde });
+    if (!corte.ok) return res.status(400).json({ erro: corte.erro });
+    const produtosPedidosPeloCliente = escopoOF.produtosDoEscopo(esc.escopo);
+
     // Limite de conexões do plano. Checado ANTES de criar o consentimento: uma
     // conexão criada na Polp e recusada aqui viraria custo sem uso.
     //
@@ -311,6 +323,11 @@ router.post('/conectar', auth, exigirAcesso, exigirConfigurado, exigirPermissao(
     // mais e ia reconectar.
     const p = provDaReq(req);
     const rotulo = instituicao_nome || String(institution_id);
+    // Só o trilho Celcoin sabe pedir produtos e cortar por data. No legado, a
+    // escolha seria ignorada em silêncio — e a conta viria junto.
+    if ((esc.escopo !== 'tudo' || corte.desde) && p.provider !== 'polp-celcoin') {
+      return res.status(409).json({ erro: 'Essa opção não está disponível para este banco. Conecte sem ela.' });
+    }
 
     // ⭐ RETENTATIVA REAPROVEITA A LINHA MORTA — não cria outra.
     //
@@ -328,12 +345,28 @@ router.post('/conectar', auth, exigirAcesso, exigirConfigurado, exigirPermissao(
       // O nosso status pode estar atrasado: só recria o que o PROVEDOR confirma
       // que não está autorizado (recriar um AUTHORISED revoga a conexão).
       const leitura = morta ? await providers.lerParaRenovar(p, morta.external_id) : null;
-      if (morta && leitura.ok && !leitura.viva) {
-        const nova = await p.recriarConexao(morta.external_id, {});
-        await supabase.from('of_conexoes').update({
+      // ⚠️ RECRIAR SEM `products` REUSA OS DA TENTATIVA ANTIGA (doc do
+      // /recreate). Se ela foi "só cartão" e agora a pessoa quer tudo, reusar
+      // traria de novo só o cartão — então essa não se reaproveita: segue pelo
+      // fluxo normal. No sentido contrário, o "só cartão" vai explícito.
+      const escopoMudou = !!(morta && leitura && leitura.ok && esc.escopo === 'tudo'
+        && escopoOF.ehSoCartao(leitura.atual && leitura.atual.products));
+      if (morta && leitura.ok && !leitura.viva && !escopoMudou) {
+        const nova = await p.recriarConexao(morta.external_id,
+          produtosPedidosPeloCliente ? { products: produtosPedidosPeloCliente } : {});
+        const filtro = (q) => q.eq('provider', p.provider).eq('external_id', String(morta.external_id));
+        const statusNovo = {
           status: String(nova.status || 'awaiting_authorization').toLowerCase(),
           ultimo_erro: null,
-        }).eq('provider', p.provider).eq('external_id', String(morta.external_id));
+        };
+        // A tentativa nunca sincronizou (trava de `tentativaMorta`): o corte
+        // vale a escolha de AGORA, inclusive "sem corte".
+        const { error: errMorta } = await filtro(supabase.from('of_conexoes')
+          .update({ ...statusNovo, importar_desde: corte.desde }));
+        if (errMorta) {
+          console.warn('[of/conectar] não gravei o corte na tentativa reaproveitada:', errMorta.message);
+          await filtro(supabase.from('of_conexoes').update(statusNovo));
+        }
         console.log(`🔁 [${p.provider}] consent ${morta.external_id} RECRIADO (${rotulo}) — sem linha nova`);
         return res.json({
           ok: true, externalId: String(morta.external_id), status: nova.status,
@@ -360,10 +393,12 @@ router.post('/conectar', auth, exigirAcesso, exigirConfigurado, exigirPermissao(
 
     const { id, status, urlToAuthenticate, produtos, produtosPedidos } = await p.criarConexao({
       institutionId: institution_id, cpf, cnpj, credenciais,
-      // `products` só se o cliente pedir explicitamente: no Celcoin, mandar uma
-      // lista fixa dá 422 COMBINACAO_PERMISSOES_INCORRETA em banco que não
-      // oferece algum item (as regras variam por instituição).
-      products: (req.body && req.body.products) || undefined,
+      // `products` só no "só cartão": no Celcoin, mandar uma lista fixa dá 422
+      // COMBINACAO_PERMISSOES_INCORRETA em banco que não oferece algum item (as
+      // regras variam por instituição). "Tudo" segue sem lista, como sempre.
+      // ⚠️ Nunca a lista crua do corpo: o cliente escolhe um ESCOPO, não
+      // produtos soltos.
+      products: produtosPedidosPeloCliente,
     });
     if (produtosPedidos) {
       console.log(`🔗 [${p.provider}] consent ${id} — produtos: ${
@@ -379,6 +414,11 @@ router.post('/conectar', auth, exigirAcesso, exigirConfigurado, exigirPermissao(
       const linha = {
         provider: p.provider, external_id: String(id), user_id: req.userId, grupo_id: req.grupoId,
         instituicao: instituicao_nome || String(institution_id), status: (status || 'updating').toLowerCase(),
+        // ⚠️ O CORTE MORA NA LINHA BASE (não no `comProdutos`): a migration 175
+        // não rodou e as duas primeiras tentativas do upsert caem — a data iria
+        // embora com elas e a 1ª sincronização traria os meses que a pessoa
+        // disse que não queria. A 202 (importar_desde) já rodou.
+        ...(corte.desde ? { importar_desde: corte.desde } : {}),
       };
       // ⚠️ OS PRODUTOS FICAM GRAVADOS (migration 175). `criarConsentimento`
       // tem fallback em cascata e a última tentativa pede SÓ `ACCOUNT` — um
@@ -411,6 +451,13 @@ router.post('/conectar', auth, exigirAcesso, exigirConfigurado, exigirPermissao(
     });
   } catch (err) {
     console.error('[open-finance/conectar]', err.message);
+    // "Só cartão" recusado pelo banco: dizer o que fazer, sem alargar o pedido.
+    if (req.body && String(req.body.escopo || '').toLowerCase() === 'cartao'
+      && require('../services/polpCelcoin').ehCombinacaoInvalida(err)) {
+      return res.status(422).json({
+        erro: 'Este banco não aceita compartilhar só o cartão de crédito. Escolha "Conta e cartão" ou continue lançando o cartão à mão.',
+      });
+    }
     const { status, erro } = erroDeConexaoParaCliente(err);
     res.status(status).json({ erro });
   }
