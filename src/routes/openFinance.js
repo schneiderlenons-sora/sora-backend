@@ -195,6 +195,31 @@ router.get('/diag-polp', async (req, res) => {
     return { total: consents.length, por_status: por };
   });
 
+  // `&recentes=<horas>` (até 168): os consentimentos criados nesse intervalo,
+  // com os PRODUTOS que a Polp gravou. Existe pelo "só o cartão" (Arisson,
+  // 11/12/2026): a tentativa abandonada some da nossa tabela, e sem isto não
+  // há como saber se o pedido saiu com a conta junto (bug nosso) ou se foi o
+  // banco/Polp que a acrescentou. Nada de dado do cliente além do banco.
+  if (req.query.recentes) {
+    const horas = Math.min(168, Math.max(1, Number(req.query.recentes) || 48));
+    const desde = Date.now() - horas * 3600 * 1000;
+    const { data: linhas } = await supabase.from('of_conexoes')
+      .select('external_id, instituicao').eq('provider', celcoin.PROVIDER);
+    const nossa = new Map((linhas || []).map((l) => [String(l.external_id), l.instituicao]));
+    saida.recentes = consents
+      .filter((c) => c.created_at && new Date(c.created_at).getTime() >= desde)
+      .sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)))
+      .map((c) => ({
+        consent: String(c.id),
+        criado: c.created_at,
+        status: c.status,
+        versao: c.version ?? null,
+        instituicao: c.institution_id ?? null,
+        produtos: c.products || null,
+        na_sora: nossa.has(String(c.id)) ? nossa.get(String(c.id)) : false,
+      }));
+  }
+
   // Conexões nossas sem sincronizar há mais de 12h: como a Polp as vê.
   const { data: nossas } = await supabase.from('of_conexoes')
     .select('external_id, instituicao, status, ultima_sync').eq('provider', celcoin.PROVIDER);
