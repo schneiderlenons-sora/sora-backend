@@ -52,6 +52,21 @@ function ehSoCartao(produtos) {
 }
 
 /**
+ * A sincronização deve pular as contas desta conexão?
+ *
+ * ⚠️ O BANCO PODE OBRIGAR A MARCAR A CONTA (Itaú, Arisson, 11/12/2026): a Sora
+ *    pediu só `CREDIT_CARD_ACCOUNT` (a Polp gravou assim), e mesmo assim a tela
+ *    do banco trouxe "dados da conta — obrigatório". A pessoa marca a conta
+ *    para conseguir autorizar; a escolha dela continua valendo aqui.
+ * Vale o que o PROVEDOR diz do consentimento OU o que a nossa linha guardou
+ * na criação (`of_conexoes.produtos`, migration 175): se qualquer um dos dois
+ * for só cartão, as contas ficam de fora. Os dois desconhecidos = lê as contas.
+ */
+function conexaoSoCartao(produtosDoProvedor, produtosDaLinha) {
+  return ehSoCartao(produtosDoProvedor) || ehSoCartao(produtosDaLinha);
+}
+
+/**
  * Data de corte escolhida ao conectar. 'hoje' vira o dia de São Paulo AQUI no
  * servidor — o relógio do celular pode estar em outro fuso ou errado.
  * Demais valores seguem a regra do "Movimentações a partir de…".
@@ -62,5 +77,6 @@ function lerDesdeAoConectar(valor, { hoje, validar }) {
 }
 
 module.exports = {
-  CARTAO, ESCOPOS, lerEscopo, produtosDoEscopo, produtosConhecidos, ehSoCartao, lerDesdeAoConectar,
+  CARTAO, ESCOPOS, lerEscopo, produtosDoEscopo, produtosConhecidos, ehSoCartao, conexaoSoCartao,
+  lerDesdeAoConectar,
 };

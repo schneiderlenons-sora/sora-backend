@@ -3404,7 +3404,10 @@ async function sincronizarConsentimento(consentId, { dias = 90 } = {}) {
     // Sem conta no consentimento, a lista pode voltar 403 — e recusa aborta o
     // sync inteiro. Só pula quando o PROVEDOR confirma que é só cartão; lista
     // de produtos ausente ou desconhecida lê as contas como sempre.
-    const soCartao = require('./escopoConexaoOF').ehSoCartao(consent && consent.products);
+    // ⚠️ Banco que obriga a marcar a conta (Itaú): a escolha da pessoa vale
+    // também pelo que a nossa linha guardou ao conectar (`produtos`, 175).
+    const soCartao = require('./escopoConexaoOF')
+      .conexaoSoCartao(consent && consent.products, conexao.produtos);
     if (soCartao) relatorio.avisos.push('conexão só de cartão: contas não consultadas');
     for (const raw of soCartao ? [] : await listaOuFalha('contas', () => celcoin.listarContas(consentId))) {
       try {

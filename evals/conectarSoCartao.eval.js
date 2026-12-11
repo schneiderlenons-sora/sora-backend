@@ -103,6 +103,14 @@ const gets = (fim) => chamadas.filter((c) => c.metodo === 'GET' && c.caminho.end
   eq(esc.ehSoCartao(['credit_card_account']), true, '§1 só cartão (minúsculo)');
   eq(esc.ehSoCartao(['ACCOUNT', 'CREDIT_CARD_ACCOUNT']), false, '§1 conta e cartão não é só cartão');
   eq(esc.ehSoCartao(['ACCOUNT']), false, '§1 só conta');
+  // Banco que obriga a marcar a conta (Itaú, 11/12): vale provedor OU linha.
+  eq(esc.conexaoSoCartao(['CREDIT_CARD_ACCOUNT'], null), true, '§1 provedor só cartão, linha sem coluna');
+  eq(esc.conexaoSoCartao(['ACCOUNT', 'CREDIT_CARD_ACCOUNT'], ['CREDIT_CARD_ACCOUNT']), true,
+    '§1 provedor com conta, mas a pessoa pediu só cartão: continua só cartão');
+  eq(esc.conexaoSoCartao(undefined, ['CREDIT_CARD_ACCOUNT']), true, '§1 provedor ilegível, linha só cartão');
+  eq(esc.conexaoSoCartao(['ACCOUNT', 'CREDIT_CARD_ACCOUNT'], ['ACCOUNT', 'CREDIT_CARD_ACCOUNT']), false, '§1 conta e cartão nos dois');
+  eq(esc.conexaoSoCartao(undefined, undefined), false, '§1 nada conhecido: lê as contas');
+  eq(esc.conexaoSoCartao(['ACCOUNT'], []), false, '§1 linha vazia não decide nada');
   for (const desconhecido of [null, undefined, [], 'CREDIT_CARD_ACCOUNT', [null], ['CREDIT_CARD_ACCOUNT', '']]) {
     eq(esc.ehSoCartao(desconhecido), false, `§1 na dúvida NÃO é só cartão: ${JSON.stringify(desconhecido)}`);
   }
@@ -210,9 +218,10 @@ const gets = (fim) => chamadas.filter((c) => c.metodo === 'GET' && c.caminho.end
 
   // ── §4 A sincronização ───────────────────────────────────────────────────
   const ID = 'consent-1';
-  const sync = async (products, extra = {}) => {
+  const sync = async (products, extra = {}, produtosDaLinha) => {
     zerar();
-    CONEXAO = { id: 'cx1', external_id: ID, grupo_id: 'g1', user_id: 'u1', instituicao: 'Itaú', status: 'updated', importar_desde: null };
+    CONEXAO = { id: 'cx1', external_id: ID, grupo_id: 'g1', user_id: 'u1', instituicao: 'Itaú', status: 'updated', importar_desde: null,
+      ...(produtosDaLinha ? { produtos: produtosDaLinha } : {}) };
     responder = (m, c) => {
       if (extra[c]) return extra[c];
       if (c === `/consents/${ID}`) return { status: 200, corpo: { data: { id: ID, status: 'AUTHORISED', products } } };
@@ -231,6 +240,14 @@ const gets = (fim) => chamadas.filter((c) => c.metodo === 'GET' && c.caminho.end
 
   s = await sync(['ACCOUNT', 'CREDIT_CARD_ACCOUNT']);
   eq([gets(`/consents/${ID}/accounts`), gets(`/consents/${ID}/credit-cards`)], [1, 1], '§4 conta e cartão: igual a antes');
+
+  // Itaú obrigou a marcar a conta e o provedor passou a listá-la: a nossa
+  // linha guardou "só cartão" ao conectar, e a conta continua de fora.
+  s = await sync(['ACCOUNT', 'CREDIT_CARD_ACCOUNT'], {}, ['CREDIT_CARD_ACCOUNT']);
+  eq([gets(`/consents/${ID}/accounts`), gets(`/consents/${ID}/credit-cards`)], [0, 1],
+    '§4 banco obrigou a conta: a linha só cartão mantém a conta de fora');
+  s = await sync(['ACCOUNT', 'CREDIT_CARD_ACCOUNT'], {}, ['ACCOUNT', 'CREDIT_CARD_ACCOUNT']);
+  eq(gets(`/consents/${ID}/accounts`), 1, '§4 linha com conta e cartão: lê as contas');
 
   for (const desconhecido of [undefined, [], ['ACCOUNT']]) {
     s = await sync(desconhecido);
