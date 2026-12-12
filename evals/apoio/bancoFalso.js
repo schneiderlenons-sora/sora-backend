@@ -9,7 +9,7 @@ module.exports = function banco(T, { falhaEm = null, falhaStorage = false, antes
     const q = {
       select: () => q, order: () => q, limit: (n) => { r1 = n - 1; return q; }, range: (a, b) => { r0 = a; r1 = b; return q; },
       eq: (c, x) => f((l) => l[c] === x), in: (c, x) => f((l) => x.includes(l[c])), not: (c) => f((l) => l[c] != null),
-      gte: (c, x) => f((l) => l[c] != null && l[c] >= x), lte: (c, x) => f((l) => l[c] != null && l[c] <= x),
+      is: (c, x) => f((l) => (l[c] ?? null) === x), gte: (c, x) => f((l) => l[c] != null && l[c] >= x), lte: (c, x) => f((l) => l[c] != null && l[c] <= x),
       ilike: (c, x) => f((l) => String(l[c]).toLowerCase().includes(x.slice(1, -1).replace(/\\(.)/g, '$1').toLowerCase())),
       delete: () => { op = 'del'; return q; }, update: (x) => { op = 'upd'; v = x; return q; }, insert: (x) => { op = 'ins'; v = x; return q; },
       single: () => { um = true; return q; }, maybeSingle: () => { um = true; return q; },

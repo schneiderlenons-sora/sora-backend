@@ -8,7 +8,10 @@
 //   GET    /acertos         o que cada pessoa já acertou de uma fatura (ou de um gasto)
 //   GET    /recebimentos    entradas recentes de uma conta (pra ligar ao Pix dela)
 //   POST   /acertos         registrar que a pessoa pagou a parte dela
-//   DELETE /acertos/:id     desfazer esse registro
+//   DELETE /acertos/:id     desfazer esse registro (e o pagamento inteiro, se
+//                           ele quitou vários itens de uma vez)
+//   GET    /lista           tudo o que foi dividido, por pessoa ("quem te deve")
+//   POST   /pagamento       um pagamento só que quita vários itens da lista
 //   GET    /recorrencias    a divisão de cada conta fixa (migration 212)
 //   PUT    /recorrencia/:id dividir / mudar / tirar a divisão de uma conta fixa
 //
@@ -24,8 +27,9 @@ const router   = express.Router();
 const supabase = require('../db/supabase');
 const auth     = require('../middlewares/auth');
 const { exigirPermissao } = require('../middlewares/permissao');
-const { creditarConta } = require('../services/contaDebito');
-const { moverSaldo, gravarSaldo } = require('../services/saldoCarteira');
+const { moverSaldo } = require('../services/saldoCarteira');
+const { registrarPagamento } = require('../services/divisaoPagamento');
+const L = require('../services/divisoesLista');
 const D = require('../services/divisaoCompra');
 const F = require('../services/divisaoFixa');
 
@@ -152,6 +156,16 @@ router.get('/pessoas', auth, async (req, res) => {
   } catch (err) { res.status(500).json({ erro: err.message }); }
 });
 
+/** Marca os acertos cujo dinheiro quitou mais itens (desfazer um desfaz todos). */
+async function comJunto(grupoId, acertos) {
+  const ids = [...new Set((acertos || []).map((a) => a.transacao_id).filter(Boolean))];
+  if (!ids.length) return acertos || [];
+  const { data } = await supabase.from('divisoes_acertos').select('transacao_id, valor').eq('grupo_id', grupoId).in('transacao_id', ids);
+  const m = new Map();
+  for (const a of data || []) { const x = m.get(a.transacao_id) || { itens: 0, total: 0 }; x.itens += 1; x.total = Math.round((x.total + Number(a.valor)) * 100) / 100; m.set(a.transacao_id, x); }
+  return acertos.map((a) => (m.get(a.transacao_id)?.itens > 1 ? { ...a, junto: m.get(a.transacao_id) } : a));
+}
+
 // ── GET /acertos?cartao_id=&competencia=  ou  ?gasto_id= ────────────────────
 router.get('/acertos', auth, async (req, res) => {
   try {
@@ -166,7 +180,7 @@ router.get('/acertos', auth, async (req, res) => {
         if (D.faltaMigracao(error) || D.faltaMigracao211(error)) return res.json({ acertos: [], liberado: false });
         return res.status(500).json({ erro: 'Não consegui ler os acertos agora.' });
       }
-      return res.json({ acertos: data || [], liberado: true });
+      return res.json({ acertos: await comJunto(g, data), liberado: true });
     }
     if (!g || !cartao_id || !ehCompetencia(competencia)) return res.json({ acertos: [], liberado: true });
     const { data, error } = await supabase.from('divisoes_acertos')
@@ -177,7 +191,7 @@ router.get('/acertos', auth, async (req, res) => {
       if (D.faltaMigracao(error)) return res.json({ acertos: [], liberado: false });
       return res.status(500).json({ erro: 'Não consegui ler os acertos agora.' });
     }
-    res.json({ acertos: data || [], liberado: true });
+    res.json({ acertos: await comJunto(g, data), liberado: true });
   } catch (err) { res.status(500).json({ erro: err.message }); }
 });
 
@@ -217,6 +231,67 @@ router.get('/recebimentos', auth, async (req, res) => {
   } catch (err) { res.status(500).json({ erro: err.message }); }
 });
 
+// ── GET /lista → { liberado, pessoas } (services/divisoesLista.js) ──────────
+router.get('/lista', auth, async (req, res) => {
+  try {
+    res.json(await L.carregar({ grupoId: grupoDe(req), userId: req.authUser?.id }));
+  } catch (err) {
+    console.error('[divisoes] GET lista:', err?.message || err);
+    res.status(500).json({ erro: 'Não consegui ler os lançamentos divididos agora. Tente de novo.' });
+  }
+});
+
+// ── POST /pagamento { pessoa, itens: [chave], esperado, valor, forma, … } ───
+// "A esposa fez UM Pix e quitou as 5 contas." A tela manda QUAIS itens e quanto
+// ela viu que faltava; quanto falta de verdade é recalculado aqui, e a conta de
+// repartir também é daqui. ⚠️ Se mudou no meio (outro membro registrou), 409:
+// registrar em cima do número velho contaria o mesmo dinheiro duas vezes.
+const registrando = new Set();
+router.post('/pagamento', auth, exigirPermissao('admin', 'escrita'), async (req, res) => {
+  const b = req.body || {};
+  const trava = `${req.grupoId}|${D.chavePessoa(b.pessoa)}`;
+  if (registrando.has(trava)) return res.status(409).json({ erro: 'Ainda estou registrando o pagamento anterior. Aguarde um instante.' });
+  registrando.add(trava);
+  try {
+    const grupoId = req.grupoId;
+    const valor = Math.round((Number(b.valor) || 0) * 100) / 100;
+    if (!(valor > 0)) return res.status(400).json({ erro: 'Informe o valor que a pessoa pagou.' });
+    if (!['conta', 'vincular', 'registro'].includes(b.forma)) return res.status(400).json({ erro: 'Forma de pagamento inválida.' });
+    if (b.forma === 'conta' && !b.wallet_id) return res.status(400).json({ erro: 'Escolha a conta em que o dinheiro entrou.' });
+    if (b.forma === 'vincular' && !b.transacao_id) return res.status(400).json({ erro: 'Escolha o lançamento do dinheiro que chegou.' });
+    const pedidos = new Set((Array.isArray(b.itens) ? b.itens : []).map(String));
+    if (!pedidos.size) return res.status(400).json({ erro: 'Escolha o que foi pago.' });
+
+    const { liberado, pessoas } = await L.carregar({ grupoId, userId: req.userId });
+    if (!liberado) return semMigracao(res, 'POST pagamento', 'divisoes_acertos');
+    const p = pessoas.find((x) => x.chave === D.chavePessoa(b.pessoa));
+    const itens = (p ? p.itens : []).filter((i) => pedidos.has(i.chave) && i.falta > 0.004);
+    const falta = Math.round(itens.reduce((s, i) => s + i.falta, 0) * 100) / 100;
+    if (!itens.length || itens.length !== pedidos.size || Math.abs(falta - Number(b.esperado)) > 0.009) {
+      return res.status(409).json({ erro: 'Estes lançamentos mudaram desde que você abriu. Confira de novo.', codigo: 'mudou' });
+    }
+    const partes = L.distribuirPagamento(itens, valor);
+    const um = partes.length === 1 ? partes[0].item : null;
+    const r = await registrarPagamento({
+      grupoId, userId: req.userId, valor, forma: b.forma, walletId: b.wallet_id || null, transacaoId: b.transacao_id || null,
+      observacao: um
+        ? (um.tipo === 'gasto' ? D.descricaoDoReembolsoGasto(p.nome, { observacao: um.descricao }) : D.descricaoDoReembolso(p.nome, um.conta))
+        : `Parte de ${p.nome} · ${partes.length} lançamentos divididos`,
+      linhas: partes.map(({ item, valor: v }) => ({
+        grupo_id: grupoId,
+        // As duas colunas sempre presentes: num insert de várias linhas o
+        // PostgREST usa as mesmas colunas pra todas.
+        gasto_id: item.gasto_id || null, cartao_id: item.cartao_id || null, competencia: item.competencia || null,
+        pessoa: p.nome, pessoa_chave: p.chave, valor: v, criado_por: req.userId || null,
+      })),
+    });
+    res.status(r.status).json(r.corpo);
+  } catch (err) {
+    console.error('[divisoes] POST pagamento:', err?.message || err);
+    res.status(500).json({ erro: 'Não consegui registrar agora. Tente de novo.' });
+  } finally { registrando.delete(trava); }
+});
+
 // ── POST /acertos ───────────────────────────────────────────────────────────
 router.post('/acertos', auth, exigirPermissao('admin', 'escrita'), async (req, res) => {
   try {
@@ -252,71 +327,16 @@ router.post('/acertos', auth, exigirPermissao('admin', 'escrita'), async (req, r
       return res.status(500).json({ erro: 'Não consegui registrar agora. Tente de novo.' });
     }
 
-    const linha = {
-      grupo_id: grupoId,
-      ...(gasto ? { gasto_id: gasto.id } : { cartao_id: a.cartao_id, competencia: a.competencia }),
-      pessoa: a.pessoa, pessoa_chave: a.pessoa_chave, valor: a.valor, forma: a.forma,
-      wallet_id: a.wallet_id, transacao_id: a.transacao_id, criado_por: req.userId || null,
-    };
-
-    if (a.forma === 'conta') {
-      const { data: conta } = await supabase.from('wallets')
-        .select('id, nome, tipo, saldo, of_conta_id').eq('id', a.wallet_id).eq('grupo_id', grupoId).maybeSingle();
-      if (!conta || conta.tipo === 'Crédito') return res.status(400).json({ erro: 'Escolha uma conta (não um cartão).' });
-      // ⚠️ Conta do banco: o Pix chega sozinho pelo extrato. Lançar aqui faria a
-      // mesma entrada aparecer duas vezes — o caminho é apontar a que chegou.
-      if (conta.of_conta_id) {
-        return res.status(409).json({
-          erro: 'Esta conta vem do seu banco: o dinheiro dela aparece sozinho no extrato. Escolha o Pix que chegou.',
-          codigo: 'conta_do_banco',
-        });
-      }
-      const saldoAntes = Number(conta.saldo) || 0;
-      // Entrada FORA das receitas (transferencia): é o dinheiro da compra
-      // voltando, não renda. Mesma função do resgate de investimento.
-      const cr = await creditarConta({
-        grupoId, walletId: conta.id, valor: a.valor, categoria: 'Reembolso',
-        observacao: gasto ? D.descricaoDoReembolsoGasto(a.pessoa, gasto) : D.descricaoDoReembolso(a.pessoa, cartao.nome),
-        userId: req.userId,
-      });
-      linha.transacao_id = cr?.tx?.id || null;
-      const { data: ac, error } = await supabase.from('divisoes_acertos').insert(linha).select().single();
-      if (error) {
-        // Desfaz a entrada: sem o acerto ela seria dinheiro sem explicação.
-        if (linha.transacao_id) {
-          await supabase.from('transacoes').delete().eq('id', linha.transacao_id).eq('grupo_id', grupoId);
-          // O saldo volta ao que era ANTES da entrada (lido antes de creditar).
-          await gravarSaldo(conta, saldoAntes);
-        }
-        return res.status(500).json({ erro: 'Não consegui registrar agora. Tente de novo.' });
-      }
-      return res.json({ ok: true, acerto: ac, transacao_id: linha.transacao_id });
-    }
-
-    if (a.forma === 'vincular') {
-      const { data: tx } = await supabase.from('transacoes')
-        .select('id, tipo, transferencia, carteira_nome').eq('id', a.transacao_id).eq('grupo_id', grupoId).maybeSingle();
-      if (!tx || tx.tipo !== 'Recebimento') return res.status(400).json({ erro: 'Escolha uma entrada de dinheiro.' });
-      if (tx.transferencia === true) return res.status(409).json({ erro: 'Esta entrada já não conta como receita. Escolha "De outro jeito" pra só registrar o acerto.' });
-      const { data: usado } = await supabase.from('divisoes_acertos').select('id').eq('transacao_id', tx.id).limit(1);
-      if (usado && usado.length) return res.status(409).json({ erro: 'Esta entrada já foi usada em outro acerto.' });
-      // A entrada sai das receitas (é o dinheiro da compra voltando). O saldo
-      // não muda: o dinheiro já estava lá.
-      const { error: eu } = await supabase.from('transacoes').update({ transferencia: true })
-        .eq('id', tx.id).eq('grupo_id', grupoId);
-      if (eu) return res.status(500).json({ erro: 'Não consegui marcar a entrada agora. Tente de novo.' });
-      const { data: ac, error } = await supabase.from('divisoes_acertos').insert(linha).select().single();
-      if (error) {
-        await supabase.from('transacoes').update({ transferencia: false }).eq('id', tx.id).eq('grupo_id', grupoId);
-        return res.status(500).json({ erro: 'Não consegui registrar agora. Tente de novo.' });
-      }
-      return res.json({ ok: true, acerto: ac });
-    }
-
-    // 'registro': pagou de outro jeito (dinheiro em mão etc.). Só anota.
-    const { data: ac, error } = await supabase.from('divisoes_acertos').insert(linha).select().single();
-    if (error) return res.status(500).json({ erro: 'Não consegui registrar agora. Tente de novo.' });
-    res.json({ ok: true, acerto: ac });
+    const r = await registrarPagamento({
+      grupoId, userId: req.userId, valor: a.valor, forma: a.forma, walletId: a.wallet_id, transacaoId: a.transacao_id,
+      observacao: gasto ? D.descricaoDoReembolsoGasto(a.pessoa, gasto) : D.descricaoDoReembolso(a.pessoa, cartao.nome),
+      linhas: [{
+        grupo_id: grupoId,
+        ...(gasto ? { gasto_id: gasto.id } : { cartao_id: a.cartao_id, competencia: a.competencia }),
+        pessoa: a.pessoa, pessoa_chave: a.pessoa_chave, valor: a.valor, criado_por: req.userId || null,
+      }],
+    });
+    res.status(r.status).json(r.corpo);
   } catch (err) { res.status(500).json({ erro: err.message }); }
 });
 
@@ -352,9 +372,18 @@ router.delete('/acertos/:id', auth, exigirPermissao('admin', 'escrita'), async (
       }
     }
     if (ac.forma === 'vincular' && ac.transacao_id) {
-      // A entrada volta a ser o que era: uma receita comum.
-      await supabase.from('transacoes').update({ transferencia: false })
+      // A entrada volta a ser o que era: uma receita comum. ⚠️ Um Pix pode ter
+      // quitado VÁRIOS itens: saem todos, senão sobraria parte "paga" por um
+      // dinheiro que voltou a contar como receita.
+      const { error: eu } = await supabase.from('transacoes').update({ transferencia: false })
         .eq('id', ac.transacao_id).eq('grupo_id', grupoId);
+      if (eu) return res.status(500).json({ erro: 'Não consegui desfazer agora. Tente de novo.' });
+      await supabase.from('divisoes_acertos').delete().eq('transacao_id', ac.transacao_id).eq('grupo_id', grupoId);
+    }
+    // Só registro, feito pela lista: as linhas nasceram juntas (mesmo created_at).
+    if (ac.forma === 'registro' && req.query.lote === '1' && ac.created_at) {
+      await supabase.from('divisoes_acertos').delete()
+        .eq('grupo_id', grupoId).eq('forma', 'registro').eq('pessoa_chave', ac.pessoa_chave).eq('created_at', ac.created_at);
     }
     await supabase.from('divisoes_acertos').delete().eq('id', ac.id).eq('grupo_id', grupoId);
     res.json({ ok: true, aviso });
