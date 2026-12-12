@@ -374,6 +374,25 @@ router.delete('/notas/:id', auth, requireGrow, async (req, res) => {
   } catch (e) { res.status(500).json({ erro: 'Não consegui apagar agora. Tente de novo.' }); }
 });
 
+// ─── PÁGINAS (aba Páginas do Drive, migration 222) ───────────────────
+// Regras em services/paginasDrive.js (eval:paginas). Privado por user_id.
+const paginas = require('../services/paginasDrive');
+const rotaPagina = (fn) => async (req, res) => {
+  try { res.json(await fn(req.userRow.id, req)); }
+  catch (e) {
+    if (e.status) return res.status(e.status).json({ erro: e.message, ...(e.extra || {}) });
+    if (paginas.faltaTabela(e)) return res.status(503).json({ erro: 'As páginas ainda estão sendo liberadas. Tente de novo mais tarde.' });
+    console.error('[paginas]', e.message);
+    res.status(500).json({ erro: 'Não consegui mexer nas suas páginas agora. Tente de novo.' });
+  }
+};
+router.get('/paginas/:phone', auth, requireGrow, rotaPagina((u) => paginas.listar(supabase, u)));
+router.get('/paginas-busca', auth, requireGrow, rotaPagina((u, q) => paginas.buscar(supabase, u, q.query.q)));
+router.get('/pagina/:id', auth, requireGrow, rotaPagina((u, q) => paginas.abrir(supabase, u, q.params.id)));
+router.post('/paginas', auth, requireGrow, rotaPagina((u, q) => paginas.criar(supabase, u, { ...q.body, grupo_id: q.userRow.grupo_ativo })));
+router.put('/paginas/:id', auth, requireGrow, rotaPagina((u, q) => paginas.editar(supabase, u, q.params.id, q.body)));
+router.delete('/paginas/:id', auth, requireGrow, rotaPagina((u, q) => paginas.apagar(supabase, u, q.params.id)));
+
 crud('dados_quadros', ['nome', 'cor', 'icone', 'ordem']);
 crud('dados_secoes',  ['quadro_id', 'nome', 'icone', 'ordem'], 'quadro_id');
 crud('dados_itens',   ['secao_id', 'tipo', 'titulo', 'valor', 'arquivo_url', 'arquivo_nome', 'ordem'], 'secao_id');

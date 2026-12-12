@@ -498,9 +498,43 @@ router.delete('/tarefas/:id', auth, requireGrow, async (req, res) => {
     const { error } = await supabase.from('tarefas').delete()
       .eq('id', req.params.id).eq('user_id', req.userRow.id);
     if (error) throw new Error(error.message);
+    // Subtarefas saem em cascata; os arquivos, aqui (ou na limpeza diária).
+    anexosTarefa.limpar(supabase, { userId: req.userRow.id }).catch(() => {});
     res.json({ ok: true });
   } catch (err) { res.status(500).json({ erro: err.message }); }
 });
+
+// ─── SUBTAREFAS e ARQUIVOS DA TAREFA (migration 223) ─────────────────
+// Regras em services/subtarefas.js e services/anexosTarefa.js (eval:subtarefas).
+const subtarefas = require('../services/subtarefas');
+const anexosTarefa = require('../services/anexosTarefa');
+const rotaSub = (fn) => async (req, res) => {
+  try { res.json(await fn(req.userRow.id, req)); }
+  catch (e) {
+    if (e.status) return res.status(e.status).json({ erro: e.message });
+    if (anexosTarefa.faltaTabela(e)) return res.status(503).json({ erro: 'As subtarefas ainda estão sendo liberadas. Tente de novo mais tarde.' });
+    console.error('[subtarefas]', e.message);
+    res.status(500).json({ erro: 'Não consegui salvar agora. Tente de novo.' });
+  }
+};
+// No modo manual (grátis) a Agenda não existe: só subtarefa de tarefa.
+const semAgenda = (req) => req.userRow.plano === 'gratis' && req.body && req.body.compromisso_id;
+router.get('/subtarefas/:phone', auth, requireGrow, rotaSub((u) => subtarefas.listar(supabase, u)));
+router.post('/subtarefas', auth, requireGrow, rotaSub((u, q) => {
+  if (semAgenda(q)) throw new subtarefas.ErroSubtarefa('A Agenda está disponível a partir do plano Básico.', 403);
+  return subtarefas.criar(supabase, u, q.body, { hoje: hojeDeSP() });
+}));
+router.put('/subtarefas/:id', auth, requireGrow, rotaSub((u, q) => subtarefas.editar(supabase, u, q.params.id, q.body, { hoje: hojeDeSP() })));
+router.delete('/subtarefas/:id', auth, requireGrow, rotaSub(async (u, q) => {
+  const r = await subtarefas.apagar(supabase, u, q.params.id);
+  anexosTarefa.limpar(supabase, { userId: u }).catch(() => {});
+  return r;
+}));
+router.get('/anexos-de/:dono/:id', auth, requireGrow, rotaSub((u, q) => anexosTarefa.listar(supabase, u, q.params.dono, q.params.id)));
+router.post('/anexos-de/:dono/:id', auth, requireGrow, rotaSub((u, q) => anexosTarefa.preparar(supabase, u, q.params.dono, q.params.id, q.body || {})));
+router.post('/anexo-tarefa/:id/confirmar', auth, requireGrow, rotaSub((u, q) => anexosTarefa.confirmar(supabase, u, q.params.id)));
+router.post('/anexo-tarefa/:id/drive', auth, requireGrow, rotaSub((u, q) => anexosTarefa.guardarNoDrive(supabase, u, q.params.id)));
+router.delete('/anexo-tarefa/:id', auth, requireGrow, rotaSub((u, q) => anexosTarefa.remover(supabase, u, q.params.id)));
 
 // ─── PROJETOS ────────────────────────────────────────────────────────
 router.get('/projetos/:phone', auth, requireGrow, async (req, res) => {
@@ -1200,6 +1234,7 @@ router.delete('/compromissos/:id', auth, requireAgenda, async (req, res) => {
       .eq('id', req.params.id).eq('user_id', req.userRow.id);
     // Os arquivos vão junto. Se falhar (ou sem a 219), a limpeza diária recolhe.
     anexos.limparAnexos(supabase, { userId: req.userRow.id }).catch(() => {});
+    anexosTarefa.limpar(supabase, { userId: req.userRow.id }).catch(() => {}); // os das subtarefas
     res.json({ ok: true });
   } catch (err) { res.status(500).json({ erro: err.message }); }
 });

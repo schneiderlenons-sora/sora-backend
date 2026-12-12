@@ -176,4 +176,4 @@ function resumoDescricao(d, max = 200) {
   return t.length > max ? `${t.slice(0, max - 1).trimEnd()}…` : t;
 }
 
-module.exports = { DIAS, MAX, ErroAnexo, excluiEm, destinoDoAnexo, limparAnexos, listar, prepararUpload, confirmarUpload, guardarNoDrive, remover, contarPorCompromisso, resumoDescricao };
+module.exports = { DIAS, MAX, ErroAnexo, excluiEm, destinoDoAnexo, limparAnexos, listar, prepararUpload, confirmarUpload, guardarNoDrive, remover, contarPorCompromisso, resumoDescricao, lerTudo, porPartes, pathsNoDrive };

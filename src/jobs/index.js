@@ -2526,6 +2526,11 @@ cron.schedule('40 5 * * *', async () => {
     const r = await require('../services/anexosAgenda').limparAnexos(supabase);
     if (r.arquivos) console.log(`📎 Anexos da Agenda: ${r.arquivos} arquivo(s) vencido(s) apagado(s)`);
   } catch (e) { console.log('📎 Anexos da Agenda: não rodou —', e.message); }
+  // Os de tarefa e subtarefa: 90 dias depois de concluída (migration 223).
+  try {
+    const r = await require('../services/anexosTarefa').limpar(supabase);
+    if (r.arquivos) console.log(`📎 Anexos de tarefas: ${r.arquivos} arquivo(s) vencido(s) apagado(s)`);
+  } catch (e) { console.log('📎 Anexos de tarefas: não rodou —', e.message); }
 });
 
 // ─────────────────────────────────────────────────────────────────

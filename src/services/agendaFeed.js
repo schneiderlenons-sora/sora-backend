@@ -345,6 +345,11 @@ async function montarFeed(grupoId, deStr, ateStr, opts = {}) {
     }
   } catch {} return eventos; });
 
+  // 6b. SUBTAREFAS com data (migration 223), de tarefa ou de compromisso.
+  fontes.push(async () => {
+    try { return userId ? await require('./subtarefas').eventosDaAgenda(supabase, userId, deStr, ateStr) : []; } catch { return []; }
+  });
+
   // 7. Contas do NEGÓCIO (saída pendente com vencimento) — multi-empresa.
   //    Escopo pelas empresas do grupo. `valor` vai em REAIS porque é a
   //    convenção do feed, mas a tabela guarda em centavos → /100.

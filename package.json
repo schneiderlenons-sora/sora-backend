@@ -131,6 +131,8 @@
     "eval:ciclo-menstrual": "node evals/cicloMenstrual.eval.js",
     "eval:agenda-noite": "node evals/agendaNoite.eval.js",
     "eval:anexos-agenda": "node evals/anexosAgenda.eval.js",
+    "eval:paginas": "node evals/paginas.eval.js",
+    "eval:subtarefas": "node evals/subtarefas.eval.js",
     "eval:pressao": "node evals/pressao.eval.js",
     "eval:bem-estar": "node evals/bemEstar.eval.js",
     "eval:saude-diario": "node evals/saudeDiario.eval.js",

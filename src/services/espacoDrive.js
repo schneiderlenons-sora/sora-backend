@@ -107,7 +107,9 @@ async function usoDoDrive(supabase, userId) {
     .eq('user_id', userId).not('arquivo_url', 'is', null));
   // Anexos da Agenda (219) contam na mesma cota. Sem a tabela, conta só o Drive.
   const anexos = await lerTudo(() => supabase.from('compromisso_anexos').select('path').eq('user_id', userId).eq('pronto', true)).catch(() => null);
-  const usados = itens ? new Set([...itens.map((i) => i.arquivo_url), ...(anexos || []).map((a) => a.path)]) : null;
+  // Arquivos de tarefa e subtarefa (223), idem.
+  const deTarefa = await lerTudo(() => supabase.from('tarefa_anexos').select('path').eq('user_id', userId).eq('pronto', true)).catch(() => null);
+  const usados = itens ? new Set([...itens.map((i) => i.arquivo_url), ...(anexos || []).map((a) => a.path), ...(deTarefa || []).map((a) => a.path)]) : null;
   return { ...somarUso(userId, objetos, usados), limite: COTA_BYTES };
 }
 
@@ -135,6 +137,13 @@ async function apagarArquivos(supabase, userId, caminhos) {
   if (daAgenda.length) {
     const emUso = await lerTudo(() => supabase.from('compromisso_anexos').select('path').eq('user_id', userId).eq('pronto', true).not('compromisso_id', 'is', null));
     const fica = new Set(emUso ? emUso.map((a) => a.path) : daAgenda);
+    meus = meus.filter((p) => !fica.has(p));
+  }
+  // Idem pro que veio de uma tarefa (services/anexosTarefa.js).
+  const deTarefa = meus.filter((p) => p.startsWith(`${userId}/tarefa-`));
+  if (deTarefa.length) {
+    const emUso = await lerTudo(() => supabase.from('tarefa_anexos').select('path, tarefa_id, subtarefa_id').eq('user_id', userId).eq('pronto', true));
+    const fica = new Set(emUso ? emUso.filter((a) => a.tarefa_id || a.subtarefa_id).map((a) => a.path) : deTarefa);
     meus = meus.filter((p) => !fica.has(p));
   }
   for (let i = 0; i < meus.length; i += 100) {
