@@ -459,6 +459,21 @@ router.post('/tarefas', auth, requireGrow, async (req, res) => {
   } catch (err) { res.status(500).json({ erro: err.message }); }
 });
 
+// Várias de uma vez: muda só o dia, e o "Desfazer". Regras em services/tarefasLote.js.
+const tarefasLote = require('../services/tarefasLote');
+const rotaLote = (fn) => async (req, res) => {
+  try { res.json(await fn(req)); }
+  catch (e) {
+    if (e.status) return res.status(e.status).json({ erro: e.message });
+    console.error('[tarefas-lote]', e.message);
+    res.status(500).json({ erro: 'Não consegui reagendar agora. Tente de novo.' });
+  }
+};
+router.post('/tarefas/reagendar', auth, requireGrow, rotaLote((q) =>
+  tarefasLote.reagendar(supabase, q.userRow.id, q.body, { hoje: hojeDeSP() })));
+router.post('/tarefas/reagendar/desfazer', auth, requireGrow, rotaLote((q) =>
+  tarefasLote.desfazer(supabase, q.userRow.id, q.body)));
+
 router.put('/tarefas/:id', auth, requireGrow, async (req, res) => {
   try {
     // ⚠️ `recorrente`, `frequencia_recorrencia` e `categoria` FALTAVAM aqui.
