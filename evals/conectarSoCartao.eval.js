@@ -25,6 +25,7 @@ const path = require('path');
 const escritas = [];
 let CONEXAO = null;     // of_conexoes .maybeSingle()
 let MORTAS = [];        // of_conexoes em lista (tentativaMorta)
+let CONTAGEM = 0;       // conexões ocupando vaga
 let ERRO_UPDATE = null; // erro devolvido a update de of_conexoes
 function from(tabela) {
   let op = 'select', dado = null, unica = false, head = false;
@@ -37,7 +38,7 @@ function from(tabela) {
           if (tabela === 'of_conexoes' && op === 'select') data = unica ? CONEXAO : (head ? null : MORTAS);
           const error = (tabela === 'of_conexoes' && op === 'update' && ERRO_UPDATE && 'importar_desde' in (dado || {}))
             ? ERRO_UPDATE : null;
-          return Promise.resolve({ data, error, count: 0 }).then(ok, ruim);
+          return Promise.resolve({ data, error, count: CONTAGEM }).then(ok, ruim);
         };
       }
       return (arg, opts) => {
@@ -129,8 +130,9 @@ const gets = (fim) => chamadas.filter((c) => c.metodo === 'GET' && c.caminho.end
   const camada = router.stack.find((l) => l.route && l.route.path === '/conectar' && l.route.methods.post);
   const handler = camada.route.stack[camada.route.stack.length - 1].handle;
   const CONSENT_NOVO = { status: 200, corpo: { data: { id: 'novo-1', status: 'AWAITING_AUTHORIZATION', products: [] } } };
-  const conectar = async (body, { mortas = [], rede } = {}) => {
+  const conectar = async (body, { mortas = [], rede, contagem = 0 } = {}) => {
     zerar();
+    CONTAGEM = contagem;
     MORTAS = mortas;
     responder = rede || (() => CONSENT_NOVO);
     let status = 200, corpo = null;
@@ -198,23 +200,44 @@ const gets = (fim) => chamadas.filter((c) => c.metodo === 'GET' && c.caminho.end
     return CONSENT_NOVO;
   };
 
-  x = await conectar({}, { mortas: MORTA, rede: redeVelha(['ACCOUNT', 'CREDIT_CARD_ACCOUNT']) });
-  eq([posts('/recreate').length, posts('/recreate')[0] && posts('/recreate')[0].corpo, posts('/consents').length],
-    [1, {}, 0], '§3 sem escolha: recria como antes (corpo vazio, nada novo)');
-  eq(x.updates[0].importar_desde, null, '§3 sem escolha: corte vazio');
+  // ⚠️ /recreate mantém o CPF da tentativa antiga (doc da Polp): quem errou o
+  // CPF e digitava o certo continuava recusado pelo banco (Banco do Brasil,
+  // 14/12/2026). Conectar de novo manda SEMPRE os dados digitados agora.
+  const apagou = () => chamadas.filter((c) => c.metodo === 'DELETE').map((c) => c.caminho);
+  x = await conectar({ cpf: '529.982.247-25' }, { mortas: MORTA, rede: redeVelha(['ACCOUNT', 'CREDIT_CARD_ACCOUNT']) });
+  eq([posts('/recreate').length, posts('/consents').length, posts('/consents')[0].corpo.cpf], [0, 1, '52998224725'], '§3 nova tentativa: pedido novo com o CPF digitado AGORA');
+  eq([x.upserts.length, x.updates.length, x.updates[0].external_id], [0, 1, 'novo-1'], '§3 … na mesma linha (nenhuma vaga a mais)');
+  eq([x.updates[0].importar_desde, x.updates[0].ultimo_erro, x.updates[0].empresarial], [null, null, false], '§3 … sem sobra de corte, erro nem empresa da antiga');
+  eq(apagou(), ['/consents/velho-1'], '§3 … e o pedido antigo é cancelado (só ele)');
+  eq(x.corpo.externalId, 'novo-1', '§3 … a tela recebe o id novo');
 
   x = await conectar({ escopo: 'cartao', importar_desde: 'hoje' }, { mortas: MORTA, rede: redeVelha(['ACCOUNT', 'CREDIT_CARD_ACCOUNT']) });
-  eq(posts('/recreate')[0].corpo, { products: ['CREDIT_CARD_ACCOUNT'] }, '§3 só cartão: recria pedindo SÓ o cartão');
-  eq(x.updates[0].importar_desde, HOJE, '§3 só cartão: o corte vai pra linha reaproveitada');
+  eq(posts('/consents')[0].corpo.products, ['CREDIT_CARD_ACCOUNT'], '§3 só cartão: pede SÓ o cartão');
+  eq(x.updates[0].importar_desde, HOJE, '§3 só cartão: o corte vai pra linha');
 
   x = await conectar({}, { mortas: MORTA, rede: redeVelha(['CREDIT_CARD_ACCOUNT']) });
-  eq([posts('/recreate').length, posts('/consents').length], [0, 1], '§3 tentativa velha era só cartão e agora quer tudo: NÃO reaproveita (traria só o cartão)');
-  eq('products' in posts('/consents')[0].corpo, false, '§3 … e o pedido novo vai sem lista');
+  eq('products' in posts('/consents')[0].corpo, false, '§3 antiga era só cartão e agora quer tudo: pedido sem lista');
+  eq(x.updates[0].produtos, null, '§3 … e a linha não guarda o "só cartão" antigo');
 
-  ERRO_UPDATE = { message: 'column importar_desde does not exist' };
-  x = await conectar({ importar_desde: 'hoje' }, { mortas: MORTA, rede: redeVelha(['ACCOUNT']) });
-  ERRO_UPDATE = null;
-  eq([x.status, x.updates.length, 'importar_desde' in x.updates[1]], [200, 2, false], '§3 se o corte não gravar, o status ainda é atualizado (como antes)');
+  // Vaga: a tentativa morta não prende quem está no limite do plano.
+  x = await conectar({}, { mortas: MORTA, rede: redeVelha(['ACCOUNT']), contagem: 3 });
+  eq([x.status, posts('/consents').length], [200, 1], '§3 no limite (3 de 3, uma morta): deixa tentar de novo');
+  x = await conectar({}, { contagem: 3 });
+  eq([x.status, x.corpo.erro, posts('/consents').length], [409, 'limite_conexoes', 0], '§3 no limite sem tentativa morta: barra como sempre');
+  x = await conectar({}, { mortas: MORTA, rede: redeVelha(['ACCOUNT']), contagem: 4 });
+  eq(x.status, 409, '§3 acima do limite mesmo sem a morta: barra');
+
+  // O banco de dados diz "morta", o provedor diz autorizada ou não responde:
+  // nada é substituído nem cancelado.
+  const redeCom = (r) => (m, c) => (m === 'GET' && c === '/consents/velho-1' ? r : CONSENT_NOVO);
+  x = await conectar({}, { mortas: MORTA, rede: redeCom({ status: 200, corpo: { data: { id: 'velho-1', status: 'AUTHORISED' } } }) });
+  eq([apagou().length, x.updates.length], [0, 0], '§3 autorizada no provedor: não cancela nem troca');
+  x = await conectar({}, { mortas: MORTA, rede: redeCom({ status: 500 }) });
+  eq([apagou().length, x.updates.length], [0, 0], '§3 provedor instável: não cancela nem troca');
+
+  // O banco recusa o pedido novo: a tentativa antiga fica como estava.
+  x = await conectar({}, { mortas: MORTA, rede: (m, c) => (m === 'POST' ? { status: 422, corpo: { message: 'O campo cpf é inválido.' } } : redeVelha(['ACCOUNT'])(m, c)) });
+  eq([x.status >= 400, apagou().length, x.updates.length], [true, 0, 0], '§3 pedido novo recusado: antiga intacta');
 
   // ── §4 A sincronização ───────────────────────────────────────────────────
   const ID = 'consent-1';
@@ -266,7 +289,7 @@ const gets = (fim) => chamadas.filter((c) => c.metodo === 'GET' && c.caminho.end
   // ── §5 Trava no texto da rota ────────────────────────────────────────────
   const fonte = require('fs').readFileSync(path.join(__dirname, '../src/routes/openFinance.js'), 'utf8');
   eq(/req\.body\.products/.test(fonte), false, '§5 a lista crua de products do corpo não é mais aceita');
-  eq((fonte.match(/\.recriarConexao\(/g) || []).length, 2, '§5 continuam só 2 pontos que recriam');
+  eq((fonte.match(/\.recriarConexao\(/g) || []).length, 1, '§5 só o botão "Autorizar" recria (conectar usa o CPF digitado)');
 
   console.log(`${total} verificações · ${falhas.length ? `${falhas.length} FALHAS` : 'todas ok'}`);
   if (falhas.length) { for (const f of falhas) console.log('  ✘ ' + f); process.exit(1); }

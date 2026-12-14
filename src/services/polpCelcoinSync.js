@@ -3367,7 +3367,7 @@ async function sincronizarConsentimento(consentId, { dias = 90 } = {}) {
   if (status && status !== 'AUTHORISED') {
     await supabase.from('of_conexoes').update({
       status: status.toLowerCase(),
-      ultimo_erro: status === 'REJECTED' ? 'Autorização recusada no banco. Conecte de novo.'
+      ultimo_erro: status === 'REJECTED' ? 'Autorização recusada no banco. Conecte de novo e confira o CPF do titular.'
         : status === 'EXPIRED' ? 'Consentimento expirado. Conecte de novo.' : null,
     }).eq('id', conexao.id);
     return {

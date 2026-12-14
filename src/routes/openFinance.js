@@ -354,59 +354,35 @@ router.post('/conectar', auth, exigirAcesso, exigirConfigurado, exigirPermissao(
       return res.status(409).json({ erro: 'Essa opção não está disponível para este banco. Conecte sem ela.' });
     }
 
-    // ⭐ RETENTATIVA REAPROVEITA A LINHA MORTA — não cria outra.
+    // ⭐ RETENTATIVA USA A LINHA MORTA — não ocupa outra vaga do plano (era o
+    // 409 que prendia o usuário em "Conecte de novo").
     //
-    // Vale por três motivos, nessa ordem: (a) sem linha nova, o limite do
-    // plano não é tocado, que é o 409 que prendia o usuário; (b) a doc da
-    // Polp manda ("Não use POST /consents para reconectar o mesmo cliente:
-    // isso criaria outro registro na Polp"); (c) sai MAIS BARATO que hoje —
-    // cada retentativa criava um registro novo lá.
+    // ⚠️ MAS COM UM PEDIDO NOVO, NUNCA COM /recreate. Pela doc, recriar mantém
+    // "instituição, CPF/CNPJ e demais campos": quem errou o CPF na 1ª tentativa
+    // (ou escolheu empresa em vez de pessoal) digitava o certo e o banco
+    // recusava pra sempre, porque o pedido continuava saindo com o antigo. A
+    // Polp não devolve o documento, então não dá pra comparar: quem digitou os
+    // dados agora manda. O /recreate segue só no botão "Autorizar", onde
+    // ninguém digita nada. Tentativa nunca autorizada não é cobrada.
     //
-    // ⚠️ Falha aqui NÃO derruba a conexão: cai no fluxo normal (com o limite),
-    // que é exatamente o comportamento de antes desta mudança.
+    // ⚠️ Falha aqui NÃO derruba a conexão: cai no fluxo normal (com o limite).
+    let substitui = null;
     try {
       const morta = typeof p.recriarConexao === 'function'
         ? await tentativaMorta(req.userId, rotulo, p.provider) : null;
-      // O nosso status pode estar atrasado: só recria o que o PROVEDOR confirma
-      // que não está autorizado (recriar um AUTHORISED revoga a conexão).
+      // O nosso status pode estar atrasado: só substitui o que o PROVEDOR
+      // confirma que não está autorizado.
       const leitura = morta ? await providers.lerParaRenovar(p, morta.external_id) : null;
-      // ⚠️ RECRIAR SEM `products` REUSA OS DA TENTATIVA ANTIGA (doc do
-      // /recreate). Se ela foi "só cartão" e agora a pessoa quer tudo, reusar
-      // traria de novo só o cartão — então essa não se reaproveita: segue pelo
-      // fluxo normal. No sentido contrário, o "só cartão" vai explícito.
-      const escopoMudou = !!(morta && leitura && leitura.ok && esc.escopo === 'tudo'
-        && escopoOF.ehSoCartao(leitura.atual && leitura.atual.products));
-      if (morta && leitura.ok && !leitura.viva && !escopoMudou) {
-        const nova = await p.recriarConexao(morta.external_id,
-          produtosPedidosPeloCliente ? { products: produtosPedidosPeloCliente } : {});
-        const filtro = (q) => q.eq('provider', p.provider).eq('external_id', String(morta.external_id));
-        const statusNovo = {
-          status: String(nova.status || 'awaiting_authorization').toLowerCase(),
-          ultimo_erro: null,
-        };
-        // A tentativa nunca sincronizou (trava de `tentativaMorta`): o corte
-        // vale a escolha de AGORA, inclusive "sem corte".
-        const { error: errMorta } = await filtro(supabase.from('of_conexoes')
-          .update({ ...statusNovo, importar_desde: corte.desde }));
-        if (errMorta) {
-          console.warn('[of/conectar] não gravei o corte na tentativa reaproveitada:', errMorta.message);
-          await filtro(supabase.from('of_conexoes').update(statusNovo));
-        }
-        console.log(`🔁 [${p.provider}] consent ${morta.external_id} RECRIADO (${rotulo}) — sem linha nova`);
-        return res.json({
-          ok: true, externalId: String(morta.external_id), status: nova.status,
-          urlToAuthenticate: nova.urlToAuthenticate, provider: p.provider,
-          reaproveitada: true,
-        });
-      }
+      if (morta && leitura.ok && !leitura.viva) substitui = String(morta.external_id);
     } catch (e) {
-      console.warn('[of/conectar] recreate falhou, seguindo pelo fluxo normal:', e.message);
+      console.warn('[of/conectar] não consegui ler a tentativa anterior, seguindo pelo fluxo normal:', e.message);
     }
 
     const limite = req.ofAcesso?.limite ?? 0;
     const { count } = await supabase.from('of_conexoes')
       .select('id', { count: 'exact', head: true }).eq('user_id', req.userId);
-    if ((count || 0) >= limite) {
+    // A tentativa que vai ser substituída devolve a própria vaga.
+    if (Math.max(0, (count || 0) - (substitui ? 1 : 0)) >= limite) {
       return res.status(409).json({
         erro: 'limite_conexoes',
         limite,
@@ -464,10 +440,24 @@ router.post('/conectar', auth, exigirAcesso, exigirConfigurado, exigirPermissao(
       // pode falhar por causa de um campo extra.
       const comProdutos = paraGravar ? { ...linha, produtos: paraGravar } : linha;
       const tentativas = [{ ...comProdutos, empresarial: informouCnpj(cnpj) }, comProdutos, linha];
+      let gravou = false;
       for (const t of tentativas) {
-        const { error: errUp } = await supabase.from('of_conexoes')
-          .upsert(t, { onConflict: 'provider,external_id' });
-        if (!errUp) break;
+        // Substituindo, o corte, o erro e os produtos da tentativa antiga não
+        // podem sobrar (produtos "só cartão" fariam o sync ignorar a conta).
+        const { error: errUp } = substitui
+          ? await supabase.from('of_conexoes')
+            .update({ ...(t === linha ? {} : { produtos: null }), ...t, importar_desde: corte.desde || null, ultimo_erro: null })
+            .eq('provider', p.provider).eq('external_id', substitui)
+          : await supabase.from('of_conexoes')
+            .upsert(t, { onConflict: 'provider,external_id' });
+        if (!errUp) { gravou = true; break; }
+        console.warn('[of/conectar] gravação da conexão:', errUp.message);
+      }
+      if (substitui && gravou) {
+        console.log(`🔁 [${p.provider}] consent ${substitui} SUBSTITUÍDO por ${id} (${rotulo}) — mesma vaga`);
+        // Um link antigo ainda aberto não pode virar autorização sem dono.
+        // Não-estrito: se já estava recusado/vencido, não há o que cancelar.
+        if (substitui !== String(id)) await p.removerConexao(substitui);
       }
     }
     res.json({

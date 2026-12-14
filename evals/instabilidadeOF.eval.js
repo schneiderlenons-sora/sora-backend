@@ -239,8 +239,8 @@ const zerar = () => { chamadas.length = 0; escritas.length = 0; };
   eq([x.corpo.renovada, x.recriou], [true, 1], '§7 expirado: recria, como antes');
 
   const fonte = require('fs').readFileSync(path.join(__dirname, '../src/routes/openFinance.js'), 'utf8');
-  eq(/if \(morta && leitura\.ok && !leitura\.viva && !escopoMudou\) \{/.test(fonte), true, '§7 /conectar só recria o que o provedor confirma que não está autorizado');
-  eq((fonte.match(/\.recriarConexao\(/g) || []).length, 2, '§7 só existem os 2 pontos que recriam, ambos cobertos');
+  eq(/if \(morta && leitura\.ok && !leitura\.viva\) substitui =/.test(fonte), true, '§7 /conectar só substitui o que o provedor confirma que não está autorizado');
+  eq((fonte.match(/\.recriarConexao\(/g) || []).length, 1, '§7 só o botão "Autorizar" recria, e está coberto');
   eq(/ultimo_erro: erroDeSyncParaCliente\(c\.ultimo_erro, c\.status\)/.test(fonte), true, '§7 a lista de conexões manda o texto do cliente');
 
   console.log(`${total} verificações · ${falhas.length ? `${falhas.length} FALHAS` : 'todas ok'}`);
