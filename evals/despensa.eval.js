@@ -185,7 +185,7 @@ const pendentes = (db) => db.t.itens_lista_compras.filter((i) => !i.comprado).ma
   await dizer('usei 500g de arroz'); eq(db.t.despensa_itens[1].quantidade, 4.5, '§7 gramas num item em kg');
   z = await dizer('usei 1 arroz e 1 pasta de dente no banho'); eq(z[0], true, '§7 frase com dois itens e "no banho"');
   z = await dizer('tenho 8 Pães de Queijo na despensa');
-  eq([db.t.despensa_itens[3].nome, db.t.despensa_itens[3].quantidade, db.t.despensa_itens[3].user_id], ['Pães de Queijo', 8, 'u1'], '§7 cadastra com o nome como foi escrito');
+  eq([db.t.despensa_itens[3].nome, db.t.despensa_itens[3].quantidade, db.t.despensa_itens[3].user_id], ['Pão de Queijo', 8, 'u1'], '§7 cadastra com o nome escrito, no singular');
   z = await dizer('coloca 2 pastas de dente na despensa'); eq(pasta.quantidade, 2, '§7 soma');
   z = await dizer('usei o café'); eq([z[0], /Ainda não conto/.test(z[1]), caf.status], [true, true, 'tem'], '§7 item sem contagem: explica, não mexe');
   z = await dizer('tenho 3 cafés na despensa'); eq([caf.quantidade, caf.minimo, caf.unidade], [3, 1, 'un'], '§7 começa a contar');
@@ -197,6 +197,18 @@ const pendentes = (db) => db.t.itens_lista_compras.filter((i) => !i.comprado).ma
   eq(JSON.stringify(db.t), antes, '§7 nada disso alterou a despensa');
   D._zerarCache(); velho = criarBanco({ semColunas: true }); velho.t.despensa_itens.push({ id: 'v', nome: 'Café', status: 'tem', grupo_id: 'g1' });
   eq([(await dizer('usei 1 café', { db: velho }))[0], /sendo liberada/.test((await dizer('tenho 2 cafés na despensa', { db: velho }))[1])], [false, true], '§7 sem a 227: frase comum segue, explícita avisa');
+
+  // ── §7b Comprar falando em despensa (virava despesa de R$ 5 em 14/12/2026) ──
+  const acao = (t) => { const r = C.lerComandoDespensa(t); return r && [r.acao, ...r.itens.map((i) => i.qtd)]; };
+  eq(acao('comprei 5 pastas de dente pra despensa'), ['somar', 5], '§7b comprei N pra despensa soma');
+  eq(acao('Trouxe 2 leites e 3 pães para nossa despensa'), ['somar', 2, 3], '§7b dois itens');
+  for (const t of ['comprei 50 de arroz pra despensa', 'comprei 5 pastas de dente por 30 pra despensa', 'comprei 30 no mercado pra despensa', 'comprei 5 pastas de dente', 'comprei 2 ovos e 30 de carne pra despensa', 'gastei 200 pra despensa']) {
+    eq(C.lerComandoDespensa(t), null, `§7b é dinheiro: ${t}`);
+  }
+  eq(['Pastas de dente', 'Pães', 'Lápis', 'Sabonetes líquidos', 'Arroz'].map(C.nomeNoSingular), ['Pasta de dente', 'Pão', 'Lápis', 'Sabonetes líquidos', 'Arroz'], '§7b nome no singular');
+  eq(['Pasta de dente', 'Leite integral', 'Pão', 'Arroz', 'Ovo'].map(C.nomeNoPlural), ['pastas de dente', 'leite integral', 'pão', 'arroz', 'ovos'], '§7b nome no plural do exemplo');
+  for (const t of ['o que está acabando?', 'O que tá acabando', 'que falta em casa', 'minha despensa', 'ver despensa', 'o que tem na despensa?']) eq(C.ehVerDespensa(t), true, `§7b ver: ${t}`);
+  for (const t of ['o que está acabando esta semana pra pagar', 'o que tem pra pagar', 'que falta pagar', 'meu dinheiro está acabando']) eq(C.ehVerDespensa(t), false, `§7b não é ver: ${t}`);
 
   // ── §8 Ordem no webhook ──
   const fonte = require('fs').readFileSync(require('path').join(__dirname, '../src/routes/webhook.js'), 'utf8');

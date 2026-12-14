@@ -12,7 +12,8 @@ const D = require('../services/despensa');
 const C = require('../services/despensaComando');
 const { growShareCfg } = require('../services/growShare');
 
-const temPremium = (u) => !!u && (['premium', 'platinum'].includes(u.plano) || u.plano_grow === 'grow_premium');
+const temPremium = (u) => !!u && (['premium', 'platinum'].includes(u.plano) || u.plano_grow === 'grow_premium'
+  || (u.plano_grow === 'trial' && u.grow_trial_fim && new Date(u.grow_trial_fim) > new Date()));
 const NAO_DEU = '😕 Não consegui mexer na despensa agora. Tente de novo em instantes.';
 
 /** A linha da resposta: quanto ficou e o que aconteceu com a lista. */
@@ -25,6 +26,10 @@ function resumo(item) {
 }
 
 module.exports = async function capturaDespensa(mensagem, { phone, user }, deps = {}) {
+  if (temPremium(user) && C.ehVerDespensa(mensagem)) {
+    await (deps.grow || require('./grow'))('minha despensa', { phone, grupoId: user.grupo_ativo, user, mensagem: 'minha despensa' });
+    return true;
+  }
   const cmd = C.lerComandoDespensa(mensagem);
   // Sem Premium a frase segue: o Grow responde com o convite do plano.
   if (!cmd || !temPremium(user)) return false;
@@ -73,7 +78,7 @@ module.exports = async function capturaDespensa(mensagem, { phone, user }, deps 
     const item = itens[0];
     if (!item) {
       if (cmd.acao !== 'definir' && cmd.acao !== 'somar') return `❌ Não achei "${p.nome}" na despensa. Para cadastrar: *tenho 5 ${p.nome} na despensa*`;
-      const { erro, patch } = D.montarCampos({ nome: C.nomeEscrito(mensagem, p.nome), quantidade: p.qtd ?? 1, unidade: p.unidade || 'un' });
+      const { erro, patch } = D.montarCampos({ nome: p.qtd > 1 && !p.unidade ? C.nomeNoSingular(C.nomeEscrito(mensagem, p.nome)) : C.nomeEscrito(mensagem, p.nome), quantidade: p.qtd ?? 1, unidade: p.unidade || 'un' });
       if (erro) return `⚠️ ${erro}`;
       const { data: novo, error: e } = await db.from('despensa_itens')
         .insert({ ...patch, grupo_id: grupoId, user_id: user.id }).select('*').single();
@@ -84,7 +89,7 @@ module.exports = async function capturaDespensa(mensagem, { phone, user }, deps 
 
     if (cmd.acao === 'consultar') {
       if (D.contado(item)) return Number(item.quantidade) > 0 ? `${item.status === 'tem' ? '✅' : '🟡'} *${item.nome}*: ${D.fmtQtd(item.quantidade, item.unidade)}` : `🔴 *${item.nome}*: acabou`;
-      return `${{ tem: '✅', acabando: '🟡', acabou: '🔴' }[item.status] || '•'} *${item.nome}*: ${{ tem: 'tem em casa', acabando: 'está acabando', acabou: 'acabou' }[item.status]}. Para contar: *tenho 5 ${item.nome.toLowerCase()} na despensa*`;
+      return `${{ tem: '✅', acabando: '🟡', acabou: '🔴' }[item.status] || '•'} *${item.nome}*: ${{ tem: 'tem em casa', acabando: 'está acabando', acabou: 'acabou' }[item.status]}. Para contar: *tenho 5 ${C.nomeNoPlural(item.nome)} na despensa*`;
     }
 
     const qtd = C.converter(p.qtd ?? 1, p.unidade, D.contado(item) ? item.unidade : p.unidade);
@@ -99,9 +104,9 @@ module.exports = async function capturaDespensa(mensagem, { phone, user }, deps 
       await D.sincronizarLista(db, grupoId, novo);
       return resumo(novo);
     }
-    if (!D.contado(item)) return `🧺 Ainda não conto a quantidade de *${item.nome}*. Diga *tenho 5 ${item.nome.toLowerCase()} na despensa* e eu começo.`;
+    if (!D.contado(item)) return `🧺 Ainda não conto a quantidade de *${item.nome}*. Diga *tenho 5 ${C.nomeNoPlural(item.nome)} na despensa* e eu começo.`;
 
-    if (cmd.acao === 'usar' && Number(item.quantidade) <= 0) return `🔴 *${item.nome}* já estava zerado. Comprou mais? Diga *tenho 5 ${item.nome.toLowerCase()} na despensa*`;
+    if (cmd.acao === 'usar' && Number(item.quantidade) <= 0) return `🔴 *${item.nome}* já estava zerado. Comprou mais? Diga *tenho 5 ${C.nomeNoPlural(item.nome)} na despensa*`;
     const delta = cmd.acao === 'somar' ? qtd : -(p.tudo ? Number(item.quantidade) : qtd);
     const r = await D.ajustar(db, { id: item.id, delta, escopo });
     if (r.erro) return `😕 ${r.erro}`;

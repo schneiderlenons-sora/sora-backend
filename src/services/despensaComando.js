@@ -93,6 +93,13 @@ function lerComandoDespensa(texto) {
     const itens = lerPartes(m[1]);
     return itens && { acao: 'somar', itens, fraca: false };
   }
+  // "comprei 5 pastas de dente pra despensa": sem isto virava despesa de R$ 5.
+  // ⚠️ "comprei 50 de arroz pra despensa" é valor (50 DE arroz): fica pras finanças.
+  if ((m = t.match(/^(?:eu )?(?:ja )?(?:comprei|compramos|trouxe|repus|repor|repoe|reponha|chegou|chegaram)\s+(.+?)\s+(?:na|pra|para|para a|pra a) (?:minha |nossa )?despensa$/))) {
+    if (new RegExp(`(?:^|,|\\se)\\s*${NUM}\\s+d[eoa]s?\\s`).test(m[1])) return null;
+    const itens = lerPartes(m[1]);
+    return itens && { acao: 'somar', itens, fraca: false };
+  }
   if ((m = t.match(/^(?:eu |a gente |nos )?(?:ainda )?(?:tenho|temos|tem)\s+(.+?)\s+(na (?:minha |nossa )?despensa|em casa)$/))) {
     const itens = lerPartes(m[1], { exigeNumero: true });
     return itens && { acao: 'definir', itens, fraca: m[2] === 'em casa' };
@@ -137,6 +144,24 @@ function nomeEscrito(texto, nome) {
   return s.charAt(0).toUpperCase() + s.slice(1);
 }
 
+/** "Pastas de dente" → "Pasta de dente". Só a 1ª palavra e só no caso simples. */
+function nomeNoSingular(nome) {
+  const [p, ...resto] = nome.split(' ');
+  if (resto.length && !/^(d[eoa]s?|para|pra|com|sem|em)$/i.test(resto[0])) return nome;
+  const s = p.length <= 3 ? p : /(ões|ães|ãos)$/i.test(p) ? `${p.slice(0, -3)}ão` : /[aeoáéóâêô]s$/i.test(p) ? p.slice(0, -1) : p;
+  return [s, ...resto].join(' ');
+}
+
+/** Pro exemplo "tenho 5 pastas de dente": nome curto terminado em vogal. Na dúvida, fica como está. */
+function nomeNoPlural(nome) {
+  const [p, ...resto] = String(nome || '').toLowerCase().split(' ');
+  if (!/[aeoáéóâêô]$/.test(p) || /ão$/.test(p) || (resto.length && !/^(d[eoa]s?|para|pra|com|sem|em)$/.test(resto[0]))) return [p, ...resto].join(' ');
+  return [`${p}s`, ...resto].join(' ');
+}
+
+/** "o que está acabando?", "minha despensa": ver a lista, sem gastar IA (ia parar em contas a pagar). */
+const ehVerDespensa = (texto) => /^(?:(?:ver |mostra |mostrar |abrir )?(?:a |minha |a minha )?despensa|o que (?:ta|esta|tem) (?:acabando|na despensa)(?: em casa)?|(?:o )?que falta em casa)$/.test(limpar(texto));
+
 const FAMILIA = { kg: ['massa', 1000], g: ['massa', 1], L: ['volume', 1000], ml: ['volume', 1] };
 /** Converte a medida da frase pra do item (300 g num item em kg = 0,3). Null = não dá. */
 function converter(qtd, de, para) {
@@ -148,4 +173,4 @@ function converter(qtd, de, para) {
   return a || b ? null : qtd;
 }
 
-module.exports = { lerComandoDespensa, acharItens, chaveNome, nomeEscrito, converter, limpar };
+module.exports = { lerComandoDespensa, acharItens, chaveNome, nomeEscrito, nomeNoSingular, nomeNoPlural, ehVerDespensa, converter, limpar };

@@ -878,7 +878,7 @@ module.exports = async function handleGrow(mensagem, ctx, opts = {}) {
     const faltando = itens.filter(i => i.status !== 'tem').length;
     const contado = itens.find(i => regraDespensa.contado(i) && Number(i.quantidade) > 0);
     const dica = contado ? `Pra dar baixa: *usei 1 ${contado.nome.toLowerCase()}*`
-      : `Quer contar a quantidade? Diga: *tenho 5 ${itens[0].nome.toLowerCase()} na despensa*`;
+      : `Quer contar a quantidade? Diga: *tenho 5 ${require('../services/despensaComando').nomeNoPlural(itens[0].nome)} na despensa*`;
     await enviarTexto(phone, `🧺 *Sua despensa*\n\n${linhas.join('\n')}\n\n${faltando ? `🛒 ${faltando} ${faltando === 1 ? 'item' : 'itens'} pra repor. Ver: *lista de compras*` : 'Tudo abastecido! 🎉'}\n\n${dica}`);
     return;
   }
