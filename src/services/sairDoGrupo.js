@@ -29,7 +29,7 @@ const TABELAS_COM_DADOS = [
   // Grow
   'habitos', 'registros_habito', 'tarefas', 'projetos', 'compromissos', 'notas', 'registros_humor',
   'despensa_itens', 'manutencoes', 'receitas', 'viagens', 'bucket_list', 'midia', 'leituras',
-  'rotinas', 'rotina_blocos', 'checkups', 'aniversarios',
+  'rotinas', 'rotina_blocos', 'checkups', 'aniversarios', 'metas_vida', 'paginas',
   // Saúde
   'agua_registros', 'ciclo_menstrual', 'consultas', 'exames', 'fotos_progresso', 'medicamentos',
   'medidas_corporais', 'metas_nutricao', 'perfil_saude', 'pesos', 'refeicoes', 'sintomas',
