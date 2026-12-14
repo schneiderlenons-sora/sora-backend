@@ -13,6 +13,11 @@ const { diaSP } = require('../services/consultaParcela');
 // Parcelamento manual: o saldo conta o VALOR pago, não só quantas parcelas
 // (relato da Tatiane, dez/2026). Nunca vale pra dívida do Open Finance.
 const { anexarAjuste, ajustePorDivida, usaValorPago, saldoDaDivida, proximaParcela, saldoInformado, saldoDepoisDoPagamento } = require('../services/saldoDivida');
+// Planilha de parcelas importada do PDF do banco (migration 224).
+const {
+  validarParcelas, estadoNaParcela, patchDoEstado, diaDoVencimento, estadoDoCronograma,
+  anexarCronograma, faltaMigrationCronograma,
+} = require('../services/cronogramaDivida');
 
 /**
  * Saldo devedor que a PESSOA informa numa dívida manual (ver saldoDivida.js).
@@ -57,6 +62,8 @@ router.get('/:phone', auth, async (req, res) => {
     // Quanto foi pago a mais/a menos que a parcela (só parcelamento manual;
     // as outras ficam com 0). Falhar aqui não derruba a lista.
     try { await anexarAjuste(dividas || [], { supabase }); } catch (e) { console.warn('[dividas] ajuste:', e.message); }
+    // Planilha do banco: o valor certo de cada parcela dos próximos meses.
+    try { await anexarCronograma(dividas || [], { supabase }); } catch (e) { console.warn('[dividas] planilha:', e.message); }
 
     // Resumo agregado
     const ativas = (dividas || []).filter(d => d.status === 'ativa' || d.status === 'em_atraso');
@@ -413,6 +420,26 @@ router.put('/:id', auth, exigirPermissao('admin', 'escrita'), async (req, res) =
     }
     patch.updated_at = new Date().toISOString();
 
+    // ── DÍVIDA COM PLANILHA DO BANCO (migration 224) ──────────────────────
+    // Corrigir as parcelas pagas reposiciona valor, saldo e data pela planilha.
+    // ⚠️ Só quando a contagem MUDOU: o formulário manda `parcelas_pagas` em
+    // toda edição, e reposicionar sempre desfaria um valor corrigido à mão.
+    // Trocar o dia de vencimento solta a data da planilha até o próximo
+    // pagamento (senão a edição não teria efeito nenhum na tela).
+    if ('parcelas_pagas' in patch || 'dia_vencimento' in patch) {
+      const { data: antes } = await supabase.from('dividas')
+        .select('id, of_id, parcelas_pagas, dia_vencimento, cronograma_em')
+        .eq('id', req.params.id).eq('grupo_id', req.grupoId).maybeSingle();
+      if (antes && antes.cronograma_em && !antes.of_id) {
+        const novas = Number(patch.parcelas_pagas ?? antes.parcelas_pagas) || 0;
+        if (novas !== (Number(antes.parcelas_pagas) || 0)) {
+          Object.assign(patch, patchDoEstado(await estadoDoCronograma(antes, novas, { supabase })));
+        } else if ('dia_vencimento' in patch && Number(patch.dia_vencimento) !== Number(antes.dia_vencimento)) {
+          patch.proximo_vencimento = null;
+        }
+      }
+    }
+
     const upd = () => supabase.from('dividas').update(patch).eq('id', req.params.id).eq('grupo_id', req.grupoId).select().single();
     let r = await upd();
     // ⚠️ Antes da foto, pelo mesmo motivo do POST (o erro cita "column").
@@ -620,6 +647,11 @@ router.post('/:id/pagar', auth, exigirPermissao('admin', 'escrita'), async (req,
     // Saldo devedor informado pela pessoa: cai na proporção das parcelas que
     // faltam (saldoDivida.js). null = não mexe.
     const novoSaldo = doBanco ? null : saldoDepoisDoPagamento(divida, novasPagas);
+    // Com a planilha do banco, quem diz o saldo, o valor e a data da próxima é
+    // ela (vem DEPOIS no update, então vence a proporção acima). Juros de
+    // atraso não andam parcela: nada muda.
+    const daPlanilha = novasPagas > (divida.parcelas_pagas || 0)
+      ? patchDoEstado(await estadoDoCronograma(divida, novasPagas, { supabase })) : {};
 
     const atualizada = doBanco
       ? divida
@@ -628,6 +660,7 @@ router.post('/:id/pagar', auth, exigirPermissao('admin', 'escrita'), async (req,
           status:         novoStatus,
           data_quitacao:  dataQuitacao,
           ...(novoSaldo != null ? { saldo_devedor: novoSaldo } : {}),
+          ...daPlanilha,
           updated_at:     new Date().toISOString(),
         }).eq('id', req.params.id).select().single()).data;
 
@@ -701,6 +734,113 @@ router.post('/:id/quitar', auth, exigirPermissao('admin', 'escrita'), async (req
     }
 
     res.json({ divida: atualizada, quitada: true, debito });
+  } catch (err) { res.status(500).json({ erro: err.message }); }
+});
+
+// ─────────────────────────────────────────────────────────────────
+// PLANILHA DE PARCELAS do banco (migration 224, services/cronogramaDivida.js)
+//   GET    /api/dividas/:id/cronograma — a lista inteira
+//   PUT    /api/dividas/:id/cronograma — grava (ou troca) a planilha
+//   DELETE /api/dividas/:id/cronograma — tira a planilha; a dívida fica
+// O PDF é lido no painel e nunca chega aqui: só número, data, valor e saldo.
+// ─────────────────────────────────────────────────────────────────
+const SEM_224 = 'A importação de parcelas ainda está sendo liberada. Tente de novo mais tarde.';
+
+router.get('/:id/cronograma', auth, async (req, res) => {
+  try {
+    const user = await getUser(req);
+    if (!user?.grupo_ativo) return res.status(404).json({ erro: 'Usuário não encontrado.' });
+    const { data: divida, error: eDiv } = await supabase.from('dividas')
+      .select('id').eq('id', req.params.id).eq('grupo_id', user.grupo_ativo).maybeSingle();
+    if (eDiv) throw eDiv;
+    if (!divida) return res.status(404).json({ erro: 'Dívida não encontrada.' });
+    const { data, error } = await supabase.from('divida_parcelas')
+      .select('numero, vencimento, valor, saldo').eq('divida_id', divida.id)
+      .order('numero', { ascending: true });
+    if (error && faltaMigrationCronograma(error)) return res.json({ parcelas: [] });
+    if (error) throw error;
+    res.json({ parcelas: data || [] });
+  } catch (err) { res.status(500).json({ erro: err.message }); }
+});
+
+router.put('/:id/cronograma', auth, exigirPermissao('admin', 'escrita'), async (req, res) => {
+  try {
+    const v = validarParcelas(req.body.parcelas);
+    if (!v.ok) return res.status(400).json({ erro: v.erro });
+    const total = v.parcelas[v.parcelas.length - 1].numero;
+    const pagas = Number(req.body.parcelas_pagas);
+    if (!Number.isInteger(pagas) || pagas < 0 || pagas > total) {
+      return res.status(400).json({ erro: 'Confira quantas parcelas já foram pagas.' });
+    }
+
+    const { data: divida, error: eDiv } = await supabase.from('dividas')
+      .select('id, of_id, status, data_inicio, taxa_juros, dia_vencimento')
+      .eq('id', req.params.id).eq('grupo_id', req.grupoId).maybeSingle();
+    if (eDiv) throw eDiv;
+    if (!divida) return res.status(404).json({ erro: 'Dívida não encontrada.' });
+    if (divida.of_id) {
+      return res.status(400).json({ erro: 'Esta dívida vem do Open Finance: o banco já atualiza as parcelas sozinho.' });
+    }
+
+    // As linhas ANTES da dívida: se algo falhar no meio, ela continua na regra
+    // antiga em vez de apontar pra uma planilha que não existe.
+    const agora = new Date().toISOString();
+    const { error: eUp } = await supabase.from('divida_parcelas')
+      .upsert(v.parcelas.map((p) => ({ ...p, divida_id: divida.id, importado_em: agora })), { onConflict: 'divida_id,numero' });
+    if (eUp) {
+      if (faltaMigrationCronograma(eUp)) return res.status(503).json({ erro: SEM_224, motivo: 'migration_pendente' });
+      throw eUp;
+    }
+
+    const patch = {
+      ...patchDoEstado(estadoNaParcela(v.parcelas, pagas)),
+      parcelas_total: total,
+      parcelas_pagas: pagas,
+      dia_vencimento: diaDoVencimento(v.parcelas) || divida.dia_vencimento,
+      cronograma_em: agora,
+      updated_at: agora,
+    };
+    const taxa = Number(req.body.taxa_juros);
+    if (divida.taxa_juros == null && taxa > 0 && taxa < 100) patch.taxa_juros = taxa;
+    if (pagas >= total) {
+      patch.status = 'quitada';
+      patch.data_quitacao = hojeSP();
+    } else {
+      const mapa = await ultimoPagamentoPorDivida([divida.id]);
+      const base = divida.status === 'quitada' ? 'ativa' : divida.status;
+      patch.status = statusDeAtraso({ ...divida, ...patch, status: base, ultimo_pagamento: mapa[divida.id] || null }) || base;
+      patch.data_quitacao = null;
+    }
+    const { data: atualizada, error: eDv } = await supabase.from('dividas').update(patch)
+      .eq('id', divida.id).eq('grupo_id', req.grupoId).select().single();
+    if (eDv) {
+      if (faltaMigrationCronograma(eDv)) return res.status(503).json({ erro: SEM_224, motivo: 'migration_pendente' });
+      throw eDv;
+    }
+    // Sobras de uma planilha anterior (o banco encurtou o prazo, por exemplo).
+    const { error: eLimpa } = await supabase.from('divida_parcelas').delete()
+      .eq('divida_id', divida.id).neq('importado_em', agora);
+    if (eLimpa) console.warn('[dividas/cronograma] sobras:', eLimpa.message);
+
+    res.json({ divida: atualizada, parcelas: v.parcelas.length });
+  } catch (err) { res.status(500).json({ erro: err.message }); }
+});
+
+router.delete('/:id/cronograma', auth, exigirPermissao('admin', 'escrita'), async (req, res) => {
+  try {
+    const { data: divida, error: eDiv } = await supabase.from('dividas')
+      .select('id, of_id').eq('id', req.params.id).eq('grupo_id', req.grupoId).maybeSingle();
+    if (eDiv) throw eDiv;
+    if (!divida) return res.status(404).json({ erro: 'Dívida não encontrada.' });
+    const { error } = await supabase.from('divida_parcelas').delete().eq('divida_id', divida.id);
+    if (error) throw error;
+    // ⚠️ Solta a data da planilha (ela não anda mais sozinha). Valor, saldo e
+    // contagem ficam como estão: são o último retrato certo da dívida.
+    const { data: atualizada, error: eDv } = await supabase.from('dividas')
+      .update({ cronograma_em: null, ...(divida.of_id ? {} : { proximo_vencimento: null }), updated_at: new Date().toISOString() })
+      .eq('id', divida.id).eq('grupo_id', req.grupoId).select().single();
+    if (eDv) throw eDv;
+    res.json({ divida: atualizada });
   } catch (err) { res.status(500).json({ erro: err.message }); }
 });
 

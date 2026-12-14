@@ -11,6 +11,8 @@ const { formatadorDoGrupo } = require('../services/moeda');
 // Parcelamento manual pago a mais/a menos: o saldo conta o VALOR pago (a mesma
 // regra do painel). Dívida do Open Finance fica de fora — ver saldoDivida.js.
 const { usaValorPago, ajustePorDivida, saldoDaDivida, proximaParcela, saldoInformado, saldoDepoisDoPagamento } = require('../services/saldoDivida');
+// Planilha de parcelas importada do PDF do banco (migration 224).
+const { estadoDoCronograma, patchDoEstado } = require('../services/cronogramaDivida');
 const ajusteDe = async (d) => {
   if (!usaValorPago(d)) return 0;
   try { return (await ajustePorDivida([d], { supabase }))[d.id] || 0; } catch { return 0; }
@@ -219,7 +221,10 @@ module.exports = async function handleDividas(data, ctx) {
       && saldoDaDivida(depois, ajusteDepois) <= 0.009;
     const quitada = (total > 0 && novasPagas >= total) || quitouPeloValor;
     // Saldo informado pela pessoa: cai na proporção das parcelas (saldoDivida.js).
-    const novoSaldo = saldoDepoisDoPagamento(divida, novasPagas);
+    // Com a planilha do banco importada, quem diz saldo, valor e data é ela.
+    const daPlanilha = novasPagas > (divida.parcelas_pagas || 0)
+      ? patchDoEstado(await estadoDoCronograma(divida, novasPagas, { supabase, semMarcador: true })) : {};
+    const novoSaldo = daPlanilha.saldo_devedor ?? saldoDepoisDoPagamento(divida, novasPagas);
 
     await supabase.from('divida_pagamentos').insert({
       divida_id:      divida.id,
@@ -235,6 +240,7 @@ module.exports = async function handleDividas(data, ctx) {
       status:         quitada ? 'quitada' : divida.status,
       data_quitacao:  quitada ? new Date().toISOString().slice(0, 10) : null,
       ...(novoSaldo != null ? { saldo_devedor: novoSaldo } : {}),
+      ...daPlanilha,
       updated_at:     new Date().toISOString(),
     }).eq('id', divida.id);
 

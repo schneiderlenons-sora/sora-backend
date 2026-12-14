@@ -195,12 +195,16 @@ async function montarFeed(grupoId, deStr, ateStr, opts = {}) {
   // 4. Dívidas (parcela do mês)
   fontes.push(async () => { const eventos = []; try {
     const { data } = await supabase.from('dividas')
-      .select('id, titulo, valor_parcela, dia_vencimento, status, data_inicio').eq('grupo_id', grupoId).not('dia_vencimento', 'is', null);
+      .select('id, titulo, valor_parcela, parcelas_pagas, dia_vencimento, status, data_inicio, of_id').eq('grupo_id', grupoId).not('dia_vencimento', 'is', null);
     // Parcela já paga não aparece mais na agenda nem no briefing (mesma regra
     // do card e do lembrete — services/vencimentoDivida.js).
     const { vencimentoCoberto } = require('./vencimentoDivida');
     const ultimoPg = await require('./vencimentoDivida')
       .ultimoPagamentoPorDivida((data || []).map((d) => d.id));
+    // Planilha do banco (migration 224): o valor de cada mês, e a parcela que
+    // ela já dá como paga não aparece.
+    const planilha = await require('./cronogramaDivida').parcelasNoPeriodo(
+      (data || []).filter((d) => !d.of_id && d.status !== 'quitada').map((d) => d.id), deStr, ateStr, { supabase });
     for (const dv of data || []) {
       if (dv.status === 'quitada') continue;
       const pago = ultimoPg[dv.id];
@@ -210,8 +214,10 @@ async function montarFeed(grupoId, deStr, ateStr, opts = {}) {
         // do data_inicio (senão o parcelado aparece vencendo 1 dia após comprar).
         if (dv.data_inicio && d <= dv.data_inicio) continue;
         if (coberta && d === coberta) continue;   // essa parcela já foi paga
+        const pl = planilha[dv.id]?.[d];
+        if (pl && pl.numero <= (Number(dv.parcelas_pagas) || 0)) continue; // paga na planilha
         eventos.push({ id: `div-${dv.id}-${d}`, source: 'divida', titulo: `Dívida: ${dv.titulo}`, data: d, hora: null,
-          cor: '#ea580c', valor: dv.valor_parcela || null, deeplink: '/dividas', editavel: false });
+          cor: '#ea580c', valor: pl?.valor || dv.valor_parcela || null, deeplink: '/dividas', editavel: false });
       }
     }
   } catch {} return eventos; });
