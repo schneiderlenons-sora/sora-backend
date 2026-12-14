@@ -598,8 +598,8 @@ const ANTIGO = (() => {
     const cxU = bU.tabelas.of_caixinhas.find((c) => c.external_id === 'cx-1');
     eq([cxU.saldo, cxU.moeda], [emBase(5143.5), 'USD'], '⚠️ caixinha de R$ 5.143,50 entra como US$ 1.000');
     const fotoU = bU.tabelas.patrimonio_historico[0];
-    eq([fotoU.investido, fotoU.patrimonio_total], [emBase(10287), cent(emBase(10287) + emBase(5143.5) + 2000)],
-      '⚠️ a foto do patrimônio soma a conta do banco CONVERTIDA (e a conta em dólar pelo valor dela)');
+    eq([fotoU.investido, fotoU.patrimonio_total], [emBase(10287), cent(emBase(10287) + emBase(5143.5) + emBase(5143.5) + 2000)],
+      '⚠️ a foto do patrimônio soma a conta do banco e a caixinha CONVERTIDAS (e a conta em dólar pelo valor dela)');
 
     // O CARTÃO (C3): entra em real, lançamentos convertidos, fatura em real.
     const cU = bU.tabelas.wallets.filter((w) => w.grupo_id === 'gUSD' && w.tipo === 'Crédito');
@@ -662,7 +662,7 @@ const ANTIGO = (() => {
     const cxB = bB.tabelas.of_caixinhas.find((c) => c.external_id === 'cx-1');
     eq([cxB.saldo, cxB.moeda], [5143.5, 'BRL'], 'grupo em real: a caixinha entra como antes');
     const fotoB = bB.tabelas.patrimonio_historico[0];
-    eq([fotoB.investido, fotoB.patrimonio_total], [10287, cent(10287 + 5143.5 + 2000)], 'grupo em real: a foto do patrimônio é a soma de sempre');
+    eq([fotoB.investido, fotoB.patrimonio_total], [10287, cent(10287 + 5143.5 + 5143.5 + 2000)], 'grupo em real: a foto do patrimônio soma conta, caixinha e investimento');
     eq([chamadas.cartoes, chamadas.emprestimos, chamadas.financiamentos, chamadas.investimentos, chamadas.caixinhas],
       [1, 1, 1, 1, 1], 'grupo em real: cartões, empréstimos, investimentos e caixinhas seguem sendo buscados');
   }

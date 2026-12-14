@@ -2065,57 +2065,16 @@ cron.schedule('59 23 * * *', async () => {
     .in('plano', ['kit', 'premium', 'platinum'])
     .not('grupo_ativo', 'is', null);
 
+  const { fotografar } = require('../services/patrimonio');
   const gruposVistos = new Set();
   for (const u of users || []) {
     if (gruposVistos.has(u.grupo_ativo)) continue;
     gruposVistos.add(u.grupo_ativo);
 
-    const { data: invs } = await supabase.from('investimentos')
-      .select('valor_atual').eq('grupo_id', u.grupo_ativo);
-    // `moeda` no select: sem ela toda carteira seria lida como real.
-    const { data: wallets } = await supabase.from('wallets')
-      .select('saldo, moeda').eq('grupo_id', u.grupo_ativo);
-
-    const totalInv     = (invs    || []).reduce((s,i) => s + i.valor_atual, 0);
-    // ⚠️ NA MOEDA BASE (migration 168): somava `saldo` CRU — a conta do banco
-    // em real num grupo em dólar entrava como dólar, e a coroa num grupo em
-    // real como real. Sem carteira fora da base é a soma de sempre, sem rede.
-    const { totalDeSaldosNaBase, moedaBaseDoGrupo: baseDoGrupo } = require('../services/moeda');
-    const totalWallets = await totalDeSaldosNaBase(wallets, await baseDoGrupo(u.grupo_ativo));
-    const patrimonioTotal = totalInv + totalWallets;
-
-    // Busca patrimônio do dia anterior para calcular rentabilidade
-    const ontem = new Date(); ontem.setDate(ontem.getDate() - 1);
-    const { data: anterior } = await supabase.from('patrimonio_historico')
-      .select('patrimonio_total')
-      .eq('grupo_id', u.grupo_ativo)
-      .gte('data', ontem.toISOString())
-      .order('data', { ascending: false })
-      .limit(1)
-      .single();
-
-    const rentabilidade = anterior?.patrimonio_total > 0
-      ? ((patrimonioTotal - anterior.patrimonio_total) / anterior.patrimonio_total) * 100
-      : 0;
-
-    // ⚠️ `investido` GUARDA SÓ A CARTEIRA (migration 140). O gráfico vive na
-    // aba Investimentos, logo abaixo do card "Patrimônio total", que soma só
-    // investimentos — desenhar ali a soma com o saldo das contas faria o número
-    // grande dizer uma coisa e a linha embaixo dele, outra.
-    // `patrimonio_total` segue somando as contas, pra não quebrar quem já lê.
-    const linha = {
-      grupo_id:              u.grupo_ativo,
-      patrimonio_total:      patrimonioTotal,
-      rentabilidade_periodo: rentabilidade,
-      investido:             totalInv,
-    };
-    const { error } = await supabase.from('patrimonio_historico').insert(linha);
-    // Migration 140 pendente: grava sem a coluna nova em vez de perder o ponto
-    // do dia (a mesma lição do `datas_manuais`).
-    if (error && /investido/i.test(error.message || '')) {
-      delete linha.investido;
-      await supabase.from('patrimonio_historico').insert(linha);
-    }
+    // A regra (o que entra na soma, um ponto por dia) mora em services/patrimonio.js.
+    // Um grupo com erro não pode levar os outros junto.
+    try { await fotografar(u.grupo_ativo, { supabase }); }
+    catch (e) { console.error('[patrimonio] foto falhou:', e.message); }
   }
   console.log('✅ Snapshots salvos.');
 });

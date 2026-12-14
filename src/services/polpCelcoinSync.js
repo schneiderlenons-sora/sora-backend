@@ -3118,39 +3118,8 @@ function mesmoValor(a, b) {
  * existe. Se já existe ponto de hoje, ele é ATUALIZADO.
  */
 async function fotografarPatrimonio(grupoId) {
-  const { data: invs } = await supabase.from('investimentos')
-    .select('valor_atual').eq('grupo_id', grupoId);
-  const investido = (invs || []).reduce((s, i) => s + (Number(i.valor_atual) || 0), 0);
-  // Sem investimento nenhum não há série pra desenhar — gravar zero criaria uma
-  // linha rente ao chão pra quem nunca investiu.
-  if (!(investido > 0)) return;
-
-  const { data: wallets } = await supabase.from('wallets')
-    .select('saldo, tipo, moeda').eq('grupo_id', grupoId);
-  // Cartão fica de fora: o `saldo` dele é fatura (dívida), não patrimônio.
-  // ⚠️ NA MOEDA BASE (migration 168): a conta do banco em real num grupo em
-  // dólar entrava crua, como dólar. Sem conta fora da base, a soma de sempre.
-  const emConta = await totalDeSaldosNaBase(
-    (wallets || []).filter(w => w.tipo !== 'Crédito'), await moedaBaseDoGrupo(grupoId));
-
-  const hoje = hojeSP();
-  const { data: doDia } = await supabase.from('patrimonio_historico')
-    .select('id').eq('grupo_id', grupoId)
-    .gte('data', `${hoje}T00:00:00`).lte('data', `${hoje}T23:59:59`)
-    .limit(1).maybeSingle();
-
-  const linha = { patrimonio_total: investido + emConta, investido };
-  const alvo = doDia
-    ? supabase.from('patrimonio_historico').update(linha).eq('id', doDia.id)
-    : supabase.from('patrimonio_historico').insert({ grupo_id: grupoId, ...linha, rentabilidade_periodo: 0 });
-
-  const { error } = await alvo;
-  // Migration 140 pendente: repete sem a coluna nova em vez de perder o ponto.
-  if (error && /investido/i.test(error.message || '')) {
-    delete linha.investido;
-    if (doDia) await supabase.from('patrimonio_historico').update(linha).eq('id', doDia.id);
-    else await supabase.from('patrimonio_historico').insert({ grupo_id: grupoId, ...linha, rentabilidade_periodo: 0 });
-  }
+  // Sem investimento nenhum, a foto da noite (JOB 4) basta.
+  return require('./patrimonio').fotografar(grupoId, { supabase, soComInvestimento: true });
 }
 
 /**

@@ -1027,11 +1027,58 @@ router.get('/:phone/patrimonio', auth, exigirPlano('kit', 'premium', 'platinum')
   try {
     const grupoId = await getGrupoId(req);
     if (!grupoId) return res.status(404).json({ erro: 'Não encontrado' });
+    // ⚠️ DO MAIS NOVO: em ordem crescente, o limite entregava os 365 pontos mais
+    // ANTIGOS, e o gráfico pararia no tempo quando alguém passasse disso.
     const { data, error } = await supabase.from('patrimonio_historico')
       .select('*').eq('grupo_id', grupoId)
-      .order('data', { ascending: true }).limit(365);
+      .order('data', { ascending: false }).limit(365);
     if (error) throw error;   // erro não é "histórico vazio" (ver GET /:phone)
-    res.json(data || []);
+    res.json((data || []).reverse());
+  } catch (err) { res.status(500).json({ erro: err.message }); }
+});
+
+// GET /api/investimentos/:phone/patrimonio-total — contas + caixinhas +
+// investimentos de AGORA e um ponto por dia (services/patrimonio.js).
+router.get('/:phone/patrimonio-total', auth, exigirPlano('kit', 'premium', 'platinum'), exigirPermissao('admin', 'escrita', 'leitura'), async (req, res) => {
+  try {
+    const grupoId = await getGrupoId(req);
+    if (!grupoId) return res.status(404).json({ erro: 'Não encontrado' });
+    const P = require('../services/patrimonio');
+    const [hoje, historico] = await Promise.all([P.lerPatrimonio(grupoId), P.lerHistorico(grupoId)]);
+    res.json({ hoje, historico, dia: P.diaSP(new Date()) });
+  } catch (err) { res.status(500).json({ erro: err.message }); }
+});
+
+// GET /api/investimentos/:phone/exportar — tudo o que vai na planilha de
+// investimentos: posição (inclusive o que já foi resgatado), movimentações do
+// banco, aportes à mão, caixinhas e a evolução.
+router.get('/:phone/exportar', auth, exigirPlano('kit', 'premium', 'platinum'), exigirPermissao('admin', 'escrita', 'leitura'), async (req, res) => {
+  try {
+    const grupoId = await getGrupoId(req);
+    if (!grupoId) return res.status(404).json({ erro: 'Não encontrado' });
+    // ⚠️ Em páginas: o banco devolve no máximo 1.000 linhas por consulta, e
+    // parar na primeira entregaria o arquivo incompleto sem avisar.
+    const tudo = async (tabela, campos, { tolerante = false } = {}) => {
+      const linhas = [];
+      for (let de = 0; ; de += 1000) {
+        const { data, error } = await supabase.from(tabela).select(campos)
+          .eq('grupo_id', grupoId).order('id').range(de, de + 999);
+        if (error) { if (tolerante) return []; throw error; }
+        linhas.push(...(data || []));
+        if ((data || []).length < 1000) return linhas;
+      }
+    };
+    const P = require('../services/patrimonio');
+    const { separarCaixinhasDoGrupo } = require('../services/contaDaEmpresa');
+    const [investimentos, movimentos, aportes, caixinhas, historico] = await Promise.all([
+      tudo('investimentos', '*'),
+      tudo('investimento_movimentos', '*, investimentos(nome, ticker, tipo, instituicao)', { tolerante: true }),
+      tudo('aportes', '*, investimentos(nome)'),
+      tudo('of_caixinhas', '*'),
+      P.lerHistorico(grupoId),
+    ]);
+    const { pessoais } = await separarCaixinhasDoGrupo(caixinhas, grupoId);
+    res.json({ investimentos, movimentos, aportes, caixinhas: pessoais, historico });
   } catch (err) { res.status(500).json({ erro: err.message }); }
 });
 
