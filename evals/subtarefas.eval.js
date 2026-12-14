@@ -92,7 +92,7 @@ const U = 'u1', hoje = '2026-12-12', o = { hoje };
   B.T.arquivos.push({ id: 'x', name: up.path.slice(3), metadata: { size: 1000 }, created_at: criado });
   const lst = await A.confirmar(B, U, up.id);
   ok('confirmado aparece, sem prazo', lst.length === 1 && lst[0].exclui_em === null && lst[0].tamanho === 1000, lst);
-  ok('grande demais', (await erro(() => A.preparar(B, U, 'tarefa', 't', { filename: 'a', tamanho: 11 * 1048576 })))?.status === 400);
+  ok('grande demais', (await erro(() => A.preparar(B, U, 'tarefa', 't', { filename: 'a', tamanho: 51 * 1048576 })))?.status === 400);
   B.T.tarefa_anexos.push(...Array.from({ length: 5 }, (_, i) => ({ id: `n${i}`, user_id: U, tarefa_id: 't', pronto: true, path: `${U}/tarefa-n${i}` })));
   ok('até 5 por tarefa', (await erro(() => A.preparar(B, U, 'tarefa', 't', { filename: 'a', tamanho: 1 })))?.status === 400);
   for (const [t, fn] of [['listar', () => A.listar(B, 'u2', 'tarefa', 't')], ['anexar', () => A.preparar(B, 'u2', 'subtarefa', 's', { filename: 'a', tamanho: 1 })], ['remover', () => A.remover(B, 'u2', up.id)], ['tipo torto', () => A.listar(B, U, 'users', 't')]]) ok(`${t}: só da própria pessoa`, (await erro(fn))?.status === 404);

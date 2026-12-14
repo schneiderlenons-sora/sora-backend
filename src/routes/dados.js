@@ -175,23 +175,22 @@ function crud(tabela, campos, filtroPai) {
 
 // ─── ARQUIVOS (bucket privado, URLs assinadas) ───────────────────────
 const BUCKET = 'dados-arquivos';
-// Cota de 500 MB por pessoa (decisão do dono, nov/2026) — services/espacoDrive.js.
+// 500 MB por pessoa + o pacote pago — services/espacoDrive.js.
 const espaco = require('../services/espacoDrive');
 
 // Gera URL assinada de UPLOAD (o front envia o arquivo direto pro Storage).
 // ⚠️ A COTA É CONFERIDA AQUI: o arquivo vai direto pro storage depois. O
 // tamanho vem do front (o antigo não manda: conta 0, e a pessoa que já está
 // no limite é barrada do mesmo jeito). Mentir o tamanho dá no máximo um
-// arquivo a mais (o bucket limita cada um a 10 MB) — o uso é medido no storage.
+// arquivo a mais (o bucket limita cada um a 50 MB) — o uso é medido no storage.
 router.post('/upload-url', auth, requireGrow, async (req, res) => {
   try {
-    const uso = await espaco.usoDoDrive(supabase, req.userRow.id);
-    if (!uso) console.warn('[drive] não consegui medir o espaço de', req.userRow.id, '— deixei subir');
-    const dec = espaco.decidirUpload(uso ? uso.bytes : null, req.body.tamanho);
+    const dec = await espaco.conferirEspaco(supabase, req.userRow.id, req.body.tamanho);
+    const uso = dec.uso;
     if (!dec.ok) {
       return res.status(dec.motivo === 'cheio' ? 413 : 400).json({
         erro: dec.erro, codigo: dec.motivo === 'cheio' ? 'drive_cheio' : 'arquivo_grande',
-        usado: uso ? uso.bytes : null, limite: espaco.COTA_BYTES,
+        usado: uso ? uso.bytes : null, limite: uso ? uso.limite : espaco.COTA_BYTES,
       });
     }
     const nome = String(req.body.filename || 'arquivo').replace(/[^\w.\- ]+/g, '_').slice(0, 90);
@@ -202,11 +201,15 @@ router.post('/upload-url', auth, requireGrow, async (req, res) => {
   } catch (e) { res.status(500).json({ erro: e.message }); }
 });
 
-// Quanto a pessoa usa do Drive (a barra "X de 500 MB" na tela).
+// Quanto a pessoa usa do Drive (a barra "X de 500 MB" na tela), o pacote dela e
+// o máximo por arquivo. `vende`: só com a migration 225 dá pra contratar mais.
 router.get('/espaco/:phone', auth, requireGrow, async (req, res) => {
   try {
-    const uso = await espaco.usoDoDrive(supabase, req.userRow.id);
-    res.json({ usado: uso ? uso.bytes : null, arquivos: uso ? uso.arquivos : null, limite: espaco.COTA_BYTES });
+    const [uso, max_arquivo] = await Promise.all([espaco.usoDoDrive(supabase, req.userRow.id), espaco.maximoPorArquivo(supabase)]);
+    res.json({
+      usado: uso ? uso.bytes : null, arquivos: uso ? uso.arquivos : null, limite: uso ? uso.limite : espaco.COTA_BYTES,
+      gb_extra: uso ? uso.gbExtra : 0, vende: !!(uso && uso.vende), max_arquivo,
+    });
   } catch (e) { res.json({ usado: null, arquivos: null, limite: espaco.COTA_BYTES }); }
 });
 

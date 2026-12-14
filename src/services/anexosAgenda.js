@@ -116,8 +116,7 @@ async function prepararUpload(supabase, userId, compId, { filename, tamanho }) {
   await compDaPessoa(supabase, userId, compId);
   const tem = ok(await supabase.from('compromisso_anexos').select('id').eq('compromisso_id', compId).eq('pronto', true));
   if (tem.length >= MAX) throw new ErroAnexo(`Cada compromisso aceita até ${MAX} arquivos.`);
-  const uso = await espaco.usoDoDrive(supabase, userId);
-  const dec = espaco.decidirUpload(uso ? uso.bytes : null, tamanho);
+  const dec = await espaco.conferirEspaco(supabase, userId, tamanho);
   if (!dec.ok) throw new ErroAnexo(dec.erro, dec.motivo === 'cheio' ? 413 : 400);
   const nome = String(filename || 'arquivo').replace(/[\u0000-\u001f/\\]+/g, ' ').trim().slice(-120) || 'arquivo';
   const seguro = nome.normalize('NFD').replace(/[^\w.-]+/g, '_').slice(-60);

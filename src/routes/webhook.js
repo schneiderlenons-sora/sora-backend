@@ -410,9 +410,9 @@ async function processarMensagem({ phone, mensagem, imageUrl, legendaImg, docInf
       if (!rDrive.ok) {
         console.error(`📁 Drive falhou [${phone}]:`, rDrive.erro, rDrive.detalhe || '');
         await enviarTexto(phone, rDrive.erro === 'grande'
-          ? '😕 Esse arquivo é grande demais (máx. 10 MB).'
+          ? '😕 Esse arquivo é grande demais pra guardar por aqui (máx. 25 MB). Pelo painel dá pra enviar arquivos de até 50 MB: https://www.forsora.com/grow/dados'
           : rDrive.erro === 'cheio'
-            ? `😕 ${rDrive.mensagem} É só abrir o Drive no painel: https://www.forsora.com/grow/dados`
+            ? `😕 ${rDrive.mensagem} Dá pra apagar arquivos ou aumentar o espaço no Drive do painel: https://www.forsora.com/grow/dados`
             : '😕 Não consegui guardar esse arquivo agora. Tenta de novo em instantes.');
         return;
       }

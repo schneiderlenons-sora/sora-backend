@@ -73,7 +73,7 @@ function banco(T, { falhaEm = null, falhaStorage = false } = {}) {
   let l = await A.confirmarUpload(b, U, up.id); ok('confirma e lista', l.length === 1 && l[0].tamanho === 1000 && l[0].exclui_em === '2030-04-01' && !l[0].no_drive, l);
   ok('outra pessoa não lista', await A.listar(b, 'u2', 'c').then(() => false, (e) => e.status === 404));
   ok('outra pessoa não apaga', await A.remover(b, 'u2', up.id).then(() => false, (e) => e.status === 404));
-  ok('arquivo de 11 MB recusado', await A.prepararUpload(b, U, 'c', { filename: 'a', tamanho: 11 * 1048576 }).then(() => false, (e) => e.status === 400));
+  ok('arquivo de 51 MB recusado', await A.prepararUpload(b, U, 'c', { filename: 'a', tamanho: 51 * 1048576 }).then(() => false, (e) => e.status === 400));
   for (let i = 0; i < 4; i++) b.T.compromisso_anexos.push(an(`m${i}`, 'c'));
   ok('6º arquivo recusado', await A.prepararUpload(b, U, 'c', { filename: 'a', tamanho: 1 }).then(() => false, (e) => /até 5/.test(e.message)));
   l = await A.remover(b, U, up.id); ok('remover apaga o arquivo', b.removidos.includes(up.path) && l.length === 4, l);

@@ -117,8 +117,7 @@ async function conferirVaga(db, tipo, id, fora = null) {
 async function preparar(db, u, tipo, id, { filename, tamanho }) {
   await donoDaPessoa(db, u, tipo, id);
   await conferirVaga(db, tipo, id);
-  const uso = await espaco.usoDoDrive(db, u);
-  const dec = espaco.decidirUpload(uso ? uso.bytes : null, tamanho);
+  const dec = await espaco.conferirEspaco(db, u, tamanho);
   if (!dec.ok) throw new ErroAnexo(dec.erro, dec.motivo === 'cheio' ? 413 : 400);
   const nome = String(filename || 'arquivo').replace(/[\u0000-\u001f/\\]+/g, ' ').trim().slice(-120) || 'arquivo';
   const seguro = nome.normalize('NFD').replace(/[^\w.-]+/g, '_').slice(-60);

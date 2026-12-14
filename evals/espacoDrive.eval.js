@@ -1,5 +1,5 @@
 // =============================================================================
-// EVAL — cota de 500 MB por pessoa no Drive (services/espacoDrive.js).
+// EVAL — espaço por pessoa no Drive: 500 MB + pacote pago (services/espacoDrive.js).
 //
 // Decisão do dono (nov/2026): sem cota, um cliente podia encher o
 // armazenamento do projeto inteiro (1 GB no plano gratuito do Supabase).
@@ -10,7 +10,9 @@
 //      apagar PASTA/SUBPASTA leva os arquivos junto (antes ficavam pra sempre),
 //      trocar o arquivo de um item apaga o antigo, e caminho de outra pessoa
 //      nunca é aceito nem apagado;
-//   §4 o WhatsApp: cheio nem baixa; o que não cabe não sobe.
+//   §4 o WhatsApp: cheio nem baixa; o que não cabe não sobe;
+//   §5 o pacote pago (migration 225): soma aos 500 MB, respeita o prazo,
+//      e sem a migration tudo segue como antes.
 //
 // Rodar:  node evals/espacoDrive.eval.js
 // =============================================================================
@@ -52,12 +54,13 @@ function mundo(cfg = {}) {
   const log = { removidos: [], assinados: [], uploads: [], listas: 0 };
   const from = (nome) => {
     const filtros = [];
-    let modo = 'select', patch = null, faixa = null;
+    let modo = 'select', patch = null, faixa = null, colunas = '';
     const casa = (r) => filtros.every(([op, c, v]) => (op === 'eq' ? r[c] === v
       : op === 'in' ? v.includes(r[c]) : op === 'notnull' ? r[c] != null : true));
     const exec = (unico) => {
       if (cfg.erroTabela === nome && modo === 'select') return { data: null, error: { message: 'timeout' } };
       const rows = (tabelas[nome] = tabelas[nome] || []);
+      if (cfg.sem225 && nome === 'users' && modo === 'select' && /drive_gb_extra/.test(colunas)) return { data: null, error: { message: 'column users.drive_gb_extra does not exist' } };
       if (modo === 'select') {
         let l = rows.filter(casa);
         if (faixa) l = l.slice(faixa[0], faixa[1] + 1);
@@ -83,6 +86,7 @@ function mundo(cfg = {}) {
       get(_, k) {
         if (k === 'then') return (a, b) => Promise.resolve(exec(false)).then(a, b);
         if (k === 'single' || k === 'maybeSingle') return () => Promise.resolve(exec(true));
+        if (k === 'select') return (c) => { colunas = String(c || ''); return q; };
         if (k === 'eq') return (c, v) => { filtros.push(['eq', c, v]); return q; };
         if (k === 'in') return (c, v) => { filtros.push(['in', c, v]); return q; };
         if (k === 'not') return (c) => { filtros.push(['notnull', c]); return q; };
@@ -108,7 +112,8 @@ function mundo(cfg = {}) {
     async createSignedUrl() { return { data: { signedUrl: 'u' }, error: null }; },
     async upload(p, buf) { log.uploads.push(p); storage[p] = { size: buf.length, created_at: new Date().toISOString() }; return { data: {}, error: null }; },
   });
-  return { db: { from, storage: { from: bucket } }, tabelas, storage, log };
+  const getBucket = async () => (cfg.bucket ? { data: { file_size_limit: cfg.bucket }, error: null } : { data: null, error: { message: 'x' } });
+  return { db: { from, storage: { from: bucket, getBucket } }, tabelas, storage, log };
 }
 
 (async () => {
@@ -116,7 +121,8 @@ function mundo(cfg = {}) {
   console.log('── 1. a regra ──');
   const E = carregar('src/services/espacoDrive.js', {});
   eq(E.COTA_BYTES, 500 * MB, '§1 cota de 500 MB');
-  eq(E.MAX_ARQUIVO, 10 * MB, '§1 cada arquivo até 10 MB (igual ao bucket)');
+  eq(E.MAX_ARQUIVO, 50 * MB, '§1 cada arquivo até 50 MB (igual ao bucket da 225)');
+  eq([E.fmtMB(1024 * MB), E.fmtMB(5620 * MB), E.fmtMB(51700 * MB)], ['1 GB', '5,5 GB', '50,5 GB'], '§1 a partir de 1024 MB, em GB');
   eq([E.fmtMB(0), E.fmtMB(1.8 * MB), E.fmtMB(500 * MB), E.fmtMB(1000), E.fmtMB(123.45 * MB)], ['0 MB', '1,8 MB', '500 MB', '0,1 MB', '123 MB'], '§1 texto do tamanho');
   ok(E.caminhoDaPessoa(EU, `${EU}/x-a.pdf`), '§1 caminho da própria pasta');
   ok(!E.caminhoDaPessoa(EU, `${OUTRA}/x-a.pdf`), '⚠️ §1 caminho de outra pessoa não');
@@ -140,7 +146,9 @@ function mundo(cfg = {}) {
   ok(/não cabe: você está usando 498 MB de 500 MB/.test(E.decidirUpload(498 * MB, 5 * MB).erro), '§1 o texto diz quanto usa e o limite');
   ok(/Seu Drive está cheio \(500 MB de 500 MB\)/.test(E.decidirUpload(500 * MB, 0).erro || 'x') === false, '§1 exatamente cheio, arquivo de 0: ainda passa');
   ok(/Seu Drive está cheio/.test(E.decidirUpload(501 * MB, 0).erro), '§1 passou do limite: "está cheio"');
-  ok(E.decidirUpload(0, 10 * MB + 1).motivo === 'grande', '§1 maior que 10 MB: grande');
+  ok(E.decidirUpload(0, 50 * MB + 1).motivo === 'grande', '§1 maior que 50 MB: grande');
+  eq(E.decidirUpload(0, 50 * MB), { ok: true }, '§1 50 MB em ponto passa');
+  ok(/máx\. 10 MB/.test(E.decidirUpload(0, 11 * MB, undefined, 10 * MB).erro), '§1 o texto usa o teto de verdade');
   eq(E.decidirUpload(null, 5 * MB), { ok: true }, '⚠️ §1 sem medir o uso, deixa subir (cota é custo, não segurança)');
   eq(E.decidirUpload(100 * MB, undefined), { ok: true }, '§1 tamanho não informado conta 0');
   ok(!/column|bucket|storage|supabase/i.test(E.decidirUpload(600 * MB, 1).erro), '§1 texto sem jargão');
@@ -154,7 +162,7 @@ function mundo(cfg = {}) {
     const itens = Object.keys(storage).filter((p) => p.startsWith(EU)).map((p, i) => ({ id: `i${i}`, user_id: EU, arquivo_url: p }));
     const m = mundo({ storage, tabelas: { dados_itens: itens } });
     const E2 = carregar('src/services/espacoDrive.js', { 'db/supabase': m.db });
-    eq(await E2.usoDoDrive(m.db, EU), { bytes: 1500 * 1000, arquivos: 1500, limite: 500 * MB },
+    eq(await E2.usoDoDrive(m.db, EU), { bytes: 1500 * 1000, arquivos: 1500, limite: 500 * MB, gbExtra: 0, vende: true },
       '⚠️ §2 soma tudo (mais de 1000 arquivos e mais de 1000 itens: paginado), só da pasta da pessoa');
     const m2 = mundo({ storage, erroStorage: true });
     eq(await E2.usoDoDrive(m2.db, EU), null, '§2 storage fora: null (não inventa número)');
@@ -164,7 +172,7 @@ function mundo(cfg = {}) {
   console.log('── 3. as rotas ──');
   async function chamar(metodo, caminho, { params = {}, body = {}, cfg = {} }) {
     const m = mundo(cfg);
-    m.tabelas.users = [{ id: EU, grupo_ativo: 'g', plano: 'premium' }];
+    m.tabelas.users = [{ id: EU, grupo_ativo: 'g', plano: 'premium', ...(cfg.user || {}) }];
     const router = carregar('src/routes/dados.js', { 'db/supabase': m.db, 'middlewares/auth': (rq, rs, nx) => nx() });
     const camada = router.stack.find((c) => c.route?.path === caminho && c.route?.methods?.[metodo]);
     const pilha = camada.route.stack.map((s) => s.handle);
@@ -188,8 +196,10 @@ function mundo(cfg = {}) {
   r = await chamar('post', '/upload-url', { body: { filename: 'pequeno.pdf', tamanho: 1 * MB }, cfg: { storage: st, tabelas: { dados_itens: itensDe(st) } } });
   eq([r.status, r.log.assinados.length], [200, 1], '§3 cabe: cria a URL');
   ok(r.json.path.startsWith(`${EU}/`), '§3 …na pasta da pessoa');
-  r = await chamar('post', '/upload-url', { body: { filename: 'x.pdf', tamanho: 11 * MB }, cfg: { storage: {} } });
-  eq([r.status, r.json.codigo], [400, 'arquivo_grande'], '§3 maior que 10 MB: 400');
+  r = await chamar('post', '/upload-url', { body: { filename: 'x.pdf', tamanho: 51 * MB }, cfg: { storage: {} } });
+  eq([r.status, r.json.codigo], [400, 'arquivo_grande'], '§3 maior que 50 MB: 400');
+  r = await chamar('post', '/upload-url', { body: { filename: 'x.pdf', tamanho: 11 * MB }, cfg: { storage: {}, bucket: 10 * MB } });
+  eq([r.status, /10 MB/.test(r.json.erro)], [400, true], '⚠️ §3 sem a 225 o bucket ainda aceita só 10 MB: barra aqui, com texto claro');
   st = { [`${EU}/z.zip`]: { size: 501 * MB, created_at: velho } };
   r = await chamar('post', '/upload-url', { body: { filename: 'velho-front.pdf' }, cfg: { storage: st, tabelas: { dados_itens: itensDe(st) } } });
   eq(r.status, 413, '§3 front antigo (sem tamanho) e já acima da cota: barrado mesmo assim');
@@ -198,7 +208,7 @@ function mundo(cfg = {}) {
 
   st = cheio();
   r = await chamar('get', '/espaco/:phone', { params: { phone: 'x' }, cfg: { storage: st, tabelas: { dados_itens: itensDe(st) } } });
-  eq(r.json, { usado: 498 * MB, arquivos: 1, limite: 500 * MB }, '§3 a barra de espaço: só os arquivos da pessoa');
+  eq(r.json, { usado: 498 * MB, arquivos: 1, limite: 500 * MB, gb_extra: 0, vende: true, max_arquivo: 50 * MB }, '§3 a barra de espaço: só os arquivos da pessoa');
   r = await chamar('get', '/espaco/:phone', { params: { phone: 'x' }, cfg: { erroStorage: true } });
   eq(r.json.usado, null, '§3 sem medir: usado null (a tela não mostra número inventado)');
 
@@ -266,6 +276,42 @@ function mundo(cfg = {}) {
     tamanho = MB;
     w = await rodar({});
     eq([w.r.ok, w.log.uploads.length], [true, 1], '§4 cabe: sobe e guarda');
+    tamanho = 26 * MB;
+    w = await rodar({});
+    eq([w.r.ok, w.r.erro, w.log.uploads.length], [false, 'grande', 0], '§4 pelo WhatsApp o teto é 25 MB');
+  }
+
+  // ═══════════════════════════════════════════════════════════════════════
+  console.log('── 5. o pacote pago ──');
+  {
+    const G = 1024 * MB, em = (dias) => new Date(AGORA + dias * 864e5).toISOString();
+    eq(E.gbExtraEmVigor({ drive_gb_extra: 20, drive_extra_ate: null }, AGORA), 20, '§5 assinatura em dia (sem prazo): vale');
+    eq(E.gbExtraEmVigor({ drive_gb_extra: 20, drive_extra_ate: em(3) }, AGORA), 20, '§5 período já pago ainda corre: vale');
+    eq(E.gbExtraEmVigor({ drive_gb_extra: 20, drive_extra_ate: em(-1) }, AGORA), 0, '⚠️ §5 prazo passou: volta aos 500 MB sozinho');
+    eq([null, undefined, {}, { drive_gb_extra: null }, { drive_gb_extra: -5 }, { drive_gb_extra: 'x' }].map((u) => E.gbExtraEmVigor(u, AGORA)), [0, 0, 0, 0, 0, 0], '§5 vazio, negativo ou lixo: 0');
+    eq(E.limiteCom(5), 500 * MB + 5 * G, '§5 o pacote SOMA aos 500 MB');
+
+    const pago = { drive_gb_extra: 5, drive_extra_ate: null };
+    st = cheio();
+    r = await chamar('post', '/upload-url', { body: { filename: 'a.zip', tamanho: 40 * MB }, cfg: { storage: st, user: pago, tabelas: { dados_itens: itensDe(st) } } });
+    eq([r.status, r.log.assinados.length], [200, 1], '⚠️ §5 498 MB usados + pacote de 5 GB: 40 MB cabem');
+    st = cheio();
+    r = await chamar('get', '/espaco/:phone', { params: { phone: 'x' }, cfg: { storage: st, user: pago, tabelas: { dados_itens: itensDe(st) } } });
+    eq([r.json.limite, r.json.gb_extra, r.json.vende], [500 * MB + 5 * G, 5, true], '§5 a barra mostra o limite com o pacote');
+
+    // acabou o pacote com 2 GB guardados: nada é apagado, só não sobe mais
+    const dois = { [`${EU}/g.zip`]: { size: 2 * G, created_at: velho } };
+    const acabou = { drive_gb_extra: 5, drive_extra_ate: '2026-01-01T00:00:00Z' };
+    r = await chamar('post', '/upload-url', { body: { filename: 'a.pdf', tamanho: MB }, cfg: { storage: dois, user: acabou, tabelas: { dados_itens: itensDe(dois) } } });
+    eq([r.status, r.json.codigo, r.log.removidos.length, /2 GB de 500 MB/.test(r.json.erro)], [413, 'drive_cheio', 0, true], '⚠️ §5 pacote acabou: não sobe, e NADA é apagado');
+    ok(!/plano|pacote|comprar|contrat|aument|R\$/i.test(r.json.erro), '⚠️ §5 o texto do servidor não oferece compra (aparece no app de iPhone)');
+
+    st = cheio();
+    r = await chamar('get', '/espaco/:phone', { params: { phone: 'x' }, cfg: { storage: st, sem225: true, bucket: 10 * MB, tabelas: { dados_itens: itensDe(st) } } });
+    eq([r.json.usado, r.json.limite, r.json.vende, r.json.max_arquivo], [498 * MB, 500 * MB, false, 10 * MB], '⚠️ §5 sem a migration 225: tudo como antes, e não oferece pacote');
+    st = cheio();
+    r = await chamar('post', '/upload-url', { body: { filename: 'a.pdf', tamanho: 5 * MB }, cfg: { storage: st, erroTabela: 'users', tabelas: { dados_itens: itensDe(st) } } });
+    ok(r.status !== 413, '§5 banco sem responder o pacote: não barra ninguém por "cheio"');
   }
 
   console.log(`\n${total} verificações · ${falhas.length ? `${falhas.length} FALHAS` : 'todas ok'}`);
