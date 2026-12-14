@@ -702,14 +702,9 @@ router.delete('/humor/:id', auth, requireGrow, async (req, res) => {
 });
 
 // ─── LISTA DE COMPRAS ────────────────────────────────────────────────
-async function getOrCreateLista(grupoId) {
-  const { data: existing } = await supabase.from('listas_compras')
-    .select('id').eq('grupo_id', grupoId).eq('ativa', true).maybeSingle();
-  if (existing) return existing.id;
-  const { data: novo } = await supabase.from('listas_compras')
-    .insert({ grupo_id: grupoId }).select('id').single();
-  return novo.id;
-}
+// Regra da despensa com quantidade e da lista: services/despensa.js (227).
+const despensa = require('../services/despensa');
+const getOrCreateLista = (grupoId) => despensa.getOrCreateLista(supabase, grupoId);
 
 router.get('/lista-compras/:phone', auth, requirePremiumGrow, async (req, res) => {
   try {
@@ -739,18 +734,22 @@ router.post('/lista-compras/item', auth, requirePremiumGrow, async (req, res) =>
 
 router.patch('/lista-compras/item/:id', auth, requirePremiumGrow, async (req, res) => {
   try {
-    const allowed = ['comprado','nome','quantidade','unidade','categoria','preco_estimado'];
+    const allowed = ['nome','quantidade','unidade','categoria','preco_estimado'];
     const patch = {};
     for (const k of allowed) if (k in req.body) patch[k] = req.body[k];
-    const listaId = await getOrCreateLista(req.userRow.grupo_ativo);
-    const { data } = await supabase.from('itens_lista_compras').update(patch)
-      .eq('id', req.params.id).eq('lista_id', listaId).select().single();
-    // Loop: comprou um item que veio da despensa → repõe (volta status 'tem')
-    if (data && data.despensa_item_id && patch.comprado === true) {
-      await supabase.from('despensa_itens')
-        .update({ status: 'tem', updated_at: new Date().toISOString() })
-        .eq('id', data.despensa_item_id);
+    const grupoId = req.userRow.grupo_ativo;
+    const listaId = await getOrCreateLista(grupoId);
+    const doItem = (q) => q.eq('id', req.params.id).eq('lista_id', listaId);
+    if (Object.keys(patch).length) {
+      const { error } = await doItem(supabase.from('itens_lista_compras').update(patch));
+      if (error) return res.status(500).json({ erro: 'Não consegui salvar agora. Tente de novo.' });
     }
+    // Loop: comprou um item que veio da despensa → repõe (a quantidade, se contado).
+    if (typeof req.body.comprado === 'boolean') {
+      await despensa.marcarComprado(supabase, { id: req.params.id, listaId, grupoId, comprado: req.body.comprado });
+    }
+    const { data } = await doItem(supabase.from('itens_lista_compras').select('*')).maybeSingle();
+    if (!data) return res.status(404).json({ erro: 'Item não encontrado na lista.' });
     res.json(data);
   } catch (err) { res.status(500).json({ erro: err.message }); }
 });
@@ -781,7 +780,7 @@ router.post('/lista-compras/enviar', auth, requirePremiumGrow, async (req, res) 
     const grupoId = req.userRow.grupo_ativo;
     const cfg = await growShareCfg(grupoId);
     const listaId = await getOrCreateLista(grupoId);
-    let qe = supabase.from('itens_lista_compras').select('nome, quantidade, categoria, comprado').eq('lista_id', listaId);
+    let qe = supabase.from('itens_lista_compras').select('nome, quantidade, unidade, categoria, comprado').eq('lista_id', listaId);
     if (!cfg.casa) qe = qe.eq('user_id', req.userRow.id);
     const { data: itens } = await qe;
     const pendentes = (itens || []).filter(i => !i.comprado);
@@ -812,7 +811,7 @@ router.post('/lista-compras/enviar', auth, requirePremiumGrow, async (req, res) 
       (grupos[c] = grupos[c] || []).push(i);
     }
     const blocos = Object.entries(grupos).map(([cat, lista]) => {
-      const linhas = lista.map(i => `• ${i.nome}${i.quantidade && i.quantidade !== '1' ? ` (${i.quantidade})` : ''}`);
+      const linhas = lista.map(i => `• ${i.nome}${despensa.qtdDaLista(i)}`);
       return `*${cat}*\n${linhas.join('\n')}`;
     });
     const msg = `🛒 *Lista de compras*\n\n${blocos.join('\n\n')}\n\n_${pendentes.length} item${pendentes.length === 1 ? '' : 's'} pra comprar_`;
@@ -822,71 +821,78 @@ router.post('/lista-compras/enviar', auth, requirePremiumGrow, async (req, res) 
 });
 
 // ─── DESPENSA ────────────────────────────────────────────────────────
-// Mantém a lista de compras em sincronia: item "acabou"/"acabando" entra na
-// lista (linkado); item que volta pra "tem" sai da lista (se ainda pendente).
+// Com quantidade, o status é consequência dela; faltando, entra na lista de
+// compras; abastecido, sai. Tudo em services/despensa.js.
+const ERRO_DESPENSA = 'Não consegui salvar agora. Tente de novo.';
+const CAMPOS_CONTAGEM = ['quantidade', 'minimo', 'ideal'];
+const MSG_CONTAGEM_NAO_LIBERADA = 'A contagem de quantidade ainda está sendo liberada. Tente de novo mais tarde.';
+// A lista é complemento: se falhar, o item já está salvo e não vira erro.
 async function sincronizarDespensaLista(grupoId, item) {
-  const listaId = await getOrCreateLista(grupoId);
-  const { data: pendente } = await supabase.from('itens_lista_compras')
-    .select('id').eq('lista_id', listaId).eq('despensa_item_id', item.id)
-    .eq('comprado', false).maybeSingle();
-
-  if (item.status === 'acabou' || item.status === 'acabando') {
-    if (!pendente) {
-      await supabase.from('itens_lista_compras').insert({
-        lista_id: listaId, nome: item.nome, user_id: item.user_id || null,
-        quantidade: item.quantidade_ideal || '1', unidade: item.unidade || null,
-        categoria: item.categoria || null, despensa_item_id: item.id,
-      });
-    }
-  } else if (pendente) {
-    // status 'tem' → foi reposto, remove da lista o item ainda não comprado
-    await supabase.from('itens_lista_compras').delete().eq('id', pendente.id);
-  }
+  try { await despensa.sincronizarLista(supabase, grupoId, item); }
+  catch (e) { console.error('[despensa] lista de compras:', e.message); }
 }
 
 router.get('/despensa/:phone', auth, requirePremiumGrow, async (req, res) => {
   try {
     const cfg = await growShareCfg(req.userRow.grupo_ativo);
-    const { data } = await escopoLeitura(supabase.from('despensa_itens').select('*'), req, cfg.casa)
-      .order('created_at', { ascending: false });
-    res.json({ itens: data || [] });
+    const [{ data, error }, contagem] = await Promise.all([
+      escopoLeitura(supabase.from('despensa_itens').select('*'), req, cfg.casa).order('created_at', { ascending: false }),
+      despensa.contagemLiberada(supabase),
+    ]);
+    if (error) return res.status(500).json({ erro: 'Não consegui carregar a despensa.' });
+    res.json({ itens: data || [], contagem });
   } catch (err) { res.status(500).json({ erro: err.message }); }
 });
 
 router.post('/despensa', auth, requirePremiumGrow, async (req, res) => {
   try {
-    const { nome, categoria, status, quantidade_ideal, unidade } = req.body;
-    if (!nome?.trim()) return res.status(400).json({ erro: 'Nome obrigatorio' });
-    const st = ['tem','acabando','acabou'].includes(status) ? status : 'tem';
+    const { erro, patch } = despensa.montarCampos(req.body);
+    if (erro) return res.status(400).json({ erro });
+    if (CAMPOS_CONTAGEM.some((k) => k in patch) && !(await despensa.contagemLiberada(supabase)))
+      return res.status(503).json({ erro: MSG_CONTAGEM_NAO_LIBERADA });
     const { data, error } = await supabase.from('despensa_itens').insert({
-      grupo_id: req.userRow.grupo_ativo, user_id: req.userRow.id, nome: nome.trim(),
-      categoria: categoria || null, status: st,
-      quantidade_ideal: quantidade_ideal || null, unidade: unidade || null,
+      ...patch, grupo_id: req.userRow.grupo_ativo, user_id: req.userRow.id,
+      quantidade_ideal: req.body.quantidade_ideal || null,
     }).select().single();
-    if (error) return res.status(500).json({ erro: error.message });
-    if (st !== 'tem') await sincronizarDespensaLista(req.userRow.grupo_ativo, data);
+    if (error) { console.error('[despensa] criar:', error.message); return res.status(500).json({ erro: ERRO_DESPENSA }); }
+    if (data.status !== 'tem') await sincronizarDespensaLista(req.userRow.grupo_ativo, data);
     res.json(data);
   } catch (err) { res.status(500).json({ erro: err.message }); }
 });
 
 router.put('/despensa/:id', auth, requirePremiumGrow, async (req, res) => {
   try {
-    const allowed = ['nome','categoria','status','quantidade_ideal','unidade'];
-    const patch = { updated_at: new Date().toISOString() };
-    for (const k of allowed) if (k in req.body) patch[k] = req.body[k];
-    if (patch.status && !['tem','acabando','acabou'].includes(patch.status))
-      return res.status(400).json({ erro: 'status invalido' });
     // Escopo de escrita = mesmo da leitura (compartilhado→grupo_id, privado→
     // user_id). Antes filtrava só por grupo_id e itens criados em outro grupo
     // davam "Item nao encontrado" / não deletavam.
     const cfg = await growShareCfg(req.userRow.grupo_ativo);
-    const { data, error } = await escopoLeitura(
-      supabase.from('despensa_itens').update(patch).eq('id', req.params.id), req, cfg.casa
-    ).select().single();
-    if (error || !data) return res.status(404).json({ erro: 'Item nao encontrado' });
-    if ('status' in patch) await sincronizarDespensaLista(req.userRow.grupo_ativo, data);
+    const escopo = (q) => escopoLeitura(q, req, cfg.casa);
+    const { data: atual } = await escopo(supabase.from('despensa_itens').select('*').eq('id', req.params.id)).maybeSingle();
+    if (!atual) return res.status(404).json({ erro: 'Item nao encontrado' });
+    const { erro, patch } = despensa.montarCampos(req.body, atual);
+    if (erro) return res.status(400).json({ erro });
+    if (CAMPOS_CONTAGEM.some((k) => k in patch) && !(await despensa.contagemLiberada(supabase)))
+      return res.status(503).json({ erro: MSG_CONTAGEM_NAO_LIBERADA });
+    const { data, error } = await escopo(supabase.from('despensa_itens')
+      .update({ ...patch, updated_at: new Date().toISOString() }).eq('id', req.params.id)).select().single();
+    if (error || !data) { console.error('[despensa] editar:', error && error.message); return res.status(500).json({ erro: ERRO_DESPENSA }); }
+    // Sempre: nome, unidade ou mínimo novos também mudam o que está na lista.
+    if (data.status !== 'tem' || atual.status !== 'tem') await sincronizarDespensaLista(req.userRow.grupo_ativo, data);
     res.json(data);
   } catch (err) { res.status(500).json({ erro: err.message }); }
+});
+
+// Os botões − e +: soma/tira da quantidade que estiver no banco AGORA.
+router.post('/despensa/:id/ajustar', auth, requirePremiumGrow, async (req, res) => {
+  try {
+    const cfg = await growShareCfg(req.userRow.grupo_ativo);
+    const r = await despensa.ajustar(supabase, {
+      id: req.params.id, delta: req.body && req.body.delta, escopo: (q) => escopoLeitura(q, req, cfg.casa),
+    });
+    if (r.erro) return res.status(r.http).json({ erro: r.erro === 'sem_contagem' ? 'Este item não tem quantidade. Abra o item e ligue a contagem.' : r.erro });
+    await sincronizarDespensaLista(req.userRow.grupo_ativo, r.item);
+    res.json(r.item);
+  } catch (err) { console.error('[despensa] ajustar:', err.message); res.status(500).json({ erro: ERRO_DESPENSA }); }
 });
 
 router.delete('/despensa/:id', auth, requirePremiumGrow, async (req, res) => {
@@ -1064,9 +1070,9 @@ router.post('/receitas/:id/cozinhar', auth, requirePremiumGrow, async (req, res)
     const ings = await ingredientesDe([receita.id]);
     if (!ings.length) return res.json({ ok: true, receita: receita.nome, adicionados: [], jaTem: [] });
 
-    const { data: despensa } = await escopoLeitura(
-      supabase.from('despensa_itens').select('id, nome, status'), req, cfg.casa);
-    const acha = nome => (despensa || []).find(d => {
+    const { data: emCasa } = await escopoLeitura(
+      supabase.from('despensa_itens').select('*'), req, cfg.casa);
+    const acha = nome => (emCasa || []).find(d => {
       const a = d.nome.toLowerCase(), b = nome.toLowerCase();
       return a.includes(b) || b.includes(a);
     });
@@ -1076,6 +1082,12 @@ router.post('/receitas/:id/cozinhar', auth, requirePremiumGrow, async (req, res)
     for (const ing of ings) {
       const match = acha(ing.nome);
       if (match && match.status === 'tem') { jaTem.push(ing.nome); continue; }
+      // Item contado que falta: a lista já pede a quantidade certa dele.
+      if (match && despensa.contado(match)) {
+        await sincronizarDespensaLista(grupoId, match);
+        adicionados.push(ing.nome);
+        continue;
+      }
       let qd = supabase.from('itens_lista_compras')
         .select('id').eq('lista_id', listaId).ilike('nome', ing.nome).eq('comprado', false);
       if (!cfg.casa) qd = qd.eq('user_id', req.userRow.id);

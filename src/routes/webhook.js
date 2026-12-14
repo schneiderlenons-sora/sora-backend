@@ -491,6 +491,12 @@ async function processarMensagem({ phone, mensagem, imageUrl, legendaImg, docInf
     // Ciclo menstrual e sintomas (frases estritas): ANTES do interpretador, da IA
     // e de qualquer log da mensagem — é dado íntimo (handlers/saudeDiario.js).
     if (!data && temAcessoGrow(user) && await require('../handlers/saudeDiario')(mensagem, { phone, user })) return;
+    // Despensa ("usei 2 pastas de dente"): antes das finanças, mas só atende o
+    // que a pessoa tem na despensa; o resto segue como antes (handlers/despensa.js).
+    if (!data) {
+      try { if (await require('../handlers/despensa')(mensagem, { phone, user })) return; }
+      catch (e) { console.error('despensa:', e.message); }
+    }
     if (!data) data = interpretarRapido(mensagem); // tenta regex primeiro (grátis)
     TR(`rapido:${data?.acao || 'NULL'}`);
 

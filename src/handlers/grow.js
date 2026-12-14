@@ -25,6 +25,7 @@ const EMOCAO_DA_PALAVRA = [
   [/^trist/, 'Tristeza'], [/^deprimid|^desanimad/, 'Desânimo'], [/^ansios/, 'Ansiedade'], [/^estressad/, 'Estresse'], [/^irritad|^nervos/, 'Irritação'],
 ];
 
+const regraDespensa = require('../services/despensa');
 async function getOrCreateLista(grupoId) {
   const { data: existing } = await supabase.from('listas_compras')
     .select('id').eq('grupo_id', grupoId).eq('ativa', true).maybeSingle();
@@ -719,12 +720,12 @@ module.exports = async function handleGrow(mensagem, ctx, opts = {}) {
       .select('id').eq('grupo_id', grupoId).eq('ativa', true).maybeSingle();
     if (!lista) { await enviarTexto(phone, '🛒 Lista vazia. Adicione: *comprar leite*'); return; }
     let qItens = supabase.from('itens_lista_compras')
-      .select('nome, quantidade, comprado').eq('lista_id', lista.id);
+      .select('nome, quantidade, unidade, comprado').eq('lista_id', lista.id);
     if (!cfg.casa) qItens = qItens.eq('user_id', user.id);
     const { data: itens } = await qItens
       .order('comprado').order('created_at', { ascending: false });
     if (!itens?.length) { await enviarTexto(phone, '🛒 Lista vazia. Adicione: *comprar leite*'); return; }
-    const linhas = itens.map(i => `${i.comprado ? '✅' : '⬜'} ${i.nome}${i.quantidade && i.quantidade !== '1' ? ` (${i.quantidade})` : ''}`);
+    const linhas = itens.map(i => `${i.comprado ? '✅' : '⬜'} ${i.nome}${regraDespensa.qtdDaLista(i)}`);
     const pendentes = itens.filter(i => !i.comprado).length;
     await enviarTexto(phone, `🛒 *Lista de compras* (${pendentes} pendente${pendentes === 1 ? '' : 's'})\n\n${linhas.join('\n')}`);
     return;
@@ -864,7 +865,7 @@ module.exports = async function handleGrow(mensagem, ctx, opts = {}) {
   // ── DESPENSA: listar status ─────────────────────────────────────────
   if (/^(minha\s+despensa|despensa|o\s+que\s+(t[aá]|est[aá])\s+acabando|que\s+falta\s+em\s+casa)$/i.test(msg)) {
     const { data: itens } = await escCasa(supabase.from('despensa_itens')
-      .select('nome, status'));
+      .select('*'));
     if (!itens?.length) {
       await enviarTexto(phone, '🧺 Sua despensa está vazia. Cadastre o que costuma ter em casa no painel, ou diga *acabou o café* que eu já começo a montar.');
       return;
@@ -873,9 +874,12 @@ module.exports = async function handleGrow(mensagem, ctx, opts = {}) {
     const ordem = { acabou: 0, acabando: 1, tem: 2 };
     const linhas = itens
       .sort((a, b) => (ordem[a.status] ?? 3) - (ordem[b.status] ?? 3))
-      .map(i => `${ic[i.status] || '•'} ${i.nome}`);
+      .map(i => `${ic[i.status] || '•'} ${i.nome}${regraDespensa.contado(i) && Number(i.quantidade) > 0 ? ` · ${regraDespensa.fmtQtd(i.quantidade, i.unidade)}` : ''}`);
     const faltando = itens.filter(i => i.status !== 'tem').length;
-    await enviarTexto(phone, `🧺 *Sua despensa*\n\n${linhas.join('\n')}\n\n${faltando ? `🛒 ${faltando} item(ns) na lista de compras` : 'Tudo abastecido! 🎉'}`);
+    const contado = itens.find(i => regraDespensa.contado(i) && Number(i.quantidade) > 0);
+    const dica = contado ? `Pra dar baixa: *usei 1 ${contado.nome.toLowerCase()}*`
+      : `Quer contar a quantidade? Diga: *tenho 5 ${itens[0].nome.toLowerCase()} na despensa*`;
+    await enviarTexto(phone, `🧺 *Sua despensa*\n\n${linhas.join('\n')}\n\n${faltando ? `🛒 ${faltando} ${faltando === 1 ? 'item' : 'itens'} pra repor. Ver: *lista de compras*` : 'Tudo abastecido! 🎉'}\n\n${dica}`);
     return;
   }
 
@@ -884,26 +888,23 @@ module.exports = async function handleGrow(mensagem, ctx, opts = {}) {
     || (m = msg.match(/^(?:acabou|acabando)\s+(.+)$/i))) {
     const termo = m[1].trim();
     const novoStatus = /acabando/i.test(msg) ? 'acabando' : 'acabou';
-    let { data: achados } = await escCasa(supabase.from('despensa_itens')
-      .select('id, nome')).ilike('nome', `%${termo}%`);
+    const { data: emCasa } = await escCasa(supabase.from('despensa_itens').select('*'));
+    // Nome igual vence o parecido ("café" não marca "Café descafeinado").
+    const achados = require('../services/despensaComando').acharItens(emCasa, termo);
     let item;
-    if (achados?.length) {
-      item = achados[0];
-      await supabase.from('despensa_itens')
-        .update({ status: novoStatus, updated_at: new Date().toISOString() }).eq('id', item.id);
+    if (achados.length) {
+      // Item contado: "acabou" zera a quantidade (senão a tela diria "5" e "Acabou").
+      const { patch } = regraDespensa.montarCampos({ status: novoStatus }, achados[0]);
+      const { data: salvo } = await supabase.from('despensa_itens')
+        .update({ ...patch, updated_at: new Date().toISOString() }).eq('id', achados[0].id).select().single();
+      item = salvo || achados[0];
     } else {
       const { data: novo } = await supabase.from('despensa_itens')
         .insert({ grupo_id: grupoId, user_id: user.id, nome: termo, status: novoStatus }).select().single();
       item = novo;
     }
     // Garante na lista de compras (linkado, sem duplicar)
-    const listaId = await getOrCreateLista(grupoId);
-    const { data: jaTem } = await supabase.from('itens_lista_compras')
-      .select('id').eq('lista_id', listaId).eq('despensa_item_id', item.id).eq('comprado', false).maybeSingle();
-    if (!jaTem) {
-      await supabase.from('itens_lista_compras')
-        .insert({ lista_id: listaId, nome: item.nome, user_id: user.id, despensa_item_id: item.id });
-    }
+    await regraDespensa.sincronizarLista(supabase, grupoId, item);
     await enviarTexto(phone, `🛒 *${item.nome}* ${novoStatus === 'acabando' ? 'tá acabando' : 'acabou'} — já coloquei na lista de compras!\n\nVer lista: *lista de compras*`);
     return;
   }
@@ -976,7 +977,7 @@ module.exports = async function handleGrow(mensagem, ctx, opts = {}) {
       return;
     }
     const { data: despensa } = await escCasa(supabase.from('despensa_itens')
-      .select('id, nome, status'));
+      .select('*'));
     const acha = nome => (despensa || []).find(d => {
       const a = d.nome.toLowerCase(), b = nome.toLowerCase();
       return a.includes(b) || b.includes(a);
@@ -986,6 +987,12 @@ module.exports = async function handleGrow(mensagem, ctx, opts = {}) {
     for (const ing of ings) {
       const match = acha(ing.nome);
       if (match && match.status === 'tem') { jaTem.push(ing.nome); continue; }
+      // Item contado que falta: a lista já pede a quantidade certa dele.
+      if (match && regraDespensa.contado(match)) {
+        await regraDespensa.sincronizarLista(supabase, grupoId, match);
+        adicionados.push(ing.nome);
+        continue;
+      }
       let qDup = supabase.from('itens_lista_compras')
         .select('id').eq('lista_id', listaId).ilike('nome', ing.nome).eq('comprado', false);
       if (!cfg.casa) qDup = qDup.eq('user_id', user.id);
