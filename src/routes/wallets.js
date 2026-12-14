@@ -7,6 +7,7 @@ const { exigirPermissao } = require('../middlewares/permissao');
 const { debitarConta, registrarTransferencia, registrarFaturaExterna } = require('../services/contaDebito');
 const { statusFatura, rolarFatura } = require('../services/faturaRollover');
 const { situacaoDaFatura } = require('../services/faturaAtrasada');
+const { venceuComOBanco } = require('../services/soltarCarteira');
 const { podeDesfazer, planoDeDesfazer } = require('../services/desfazerPagamentoFatura');
 const { moverSaldo } = require('../services/saldoCarteira');
 const { competenciaAtual, cicloPorCompetencia, competenciaVizinha, hojeSP } = require('../services/cicloFatura');
@@ -248,7 +249,12 @@ router.post('/:id/soltar', auth, exigirPermissao('admin', 'escrita'), async (req
     // ⚠️ O erro do update é LIDO: descartá-lo responderia 200 e a tela diria
     // que soltou, com a conta seguindo presa (defeito das migrations 121/147).
     const { data, error } = await supabase.from('wallets')
-      .update(planoDeSoltar()).eq('id', w.id).eq('grupo_id', grupoId).select().single();
+      .update(planoDeSoltar(w, hojeSP())).eq('id', w.id).eq('grupo_id', grupoId).select().single();
+    // Sem a migration 229 o cartão NÃO é solto: faturas antigas, já pagas no
+    // banco, voltariam como atrasadas.
+    if (error && /of_solto_em/i.test(error.message || '')) {
+      return res.status(503).json({ erro: 'Esta opção ainda está sendo liberada para cartões. Tente de novo mais tarde.' });
+    }
     if (error) return res.status(500).json({ erro: `Não consegui soltar a conta: ${error.message}` });
 
     console.log(`🔓 carteira solta do banco: ${w.nome} (grupo ${grupoId})`);
@@ -659,7 +665,7 @@ router.get('/fatura/status/:phone', auth, async (req, res) => {
     if (!cartaoId) return res.status(400).json({ erro: 'cartao_id obrigatório' });
 
     const { data: cartao } = await supabase.from('wallets')
-      .select('id, nome, of_conta_id, saldo, dia_fechamento, dia_vencimento, fechamento_dia_proxima, moeda, of_limite_usado')
+      .select('*') // `of_solto_em` é da 229: pelo nome, o select falharia sem ela
       .eq('id', cartaoId).eq('grupo_id', grupoId).maybeSingle();
     if (!cartao) return res.status(404).json({ erro: 'Cartão não encontrado.' });
     const baseGrupo = await moedaBaseDoGrupo(grupoId);
@@ -693,7 +699,7 @@ router.get('/fatura/status/:phone', auth, async (req, res) => {
     // "Atrasada" numa que a pessoa já passou pra frente.
     const situacao = situacaoDaFatura({
       venc: st.ciclo?.venc, hoje: hojeSP(), restante: vista.restante,
-      rolada: !!rolagem, ehOF: !!cartao.of_conta_id,
+      rolada: !!rolagem, ehOF: !!cartao.of_conta_id || venceuComOBanco(cartao, st.ciclo?.venc),
     });
 
     // Parcelas que o banco já sabe que vão cair nesta fatura e que a Sora não
@@ -709,7 +715,8 @@ router.get('/fatura/status/:phone', auth, async (req, res) => {
       billDaComp = pf ? pf.of_bill_id : null;
     } catch { /* 118 pendente */ }
 
-    const { linhas: previstas, total: totalPrevisto } = await parcelasPrevistasDe(cartaoId, competencia);
+    const { linhas: previstas, total: totalPrevisto } = cartao.of_conta_id
+      ? await parcelasPrevistasDe(cartaoId, competencia) : { linhas: [], total: 0 };
 
     res.json({
       ...st, ...vista, competencia, rollover, rolagem, situacao,

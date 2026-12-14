@@ -315,7 +315,7 @@ async function processarFaturas() {
     if (c.of_conta_id && typeof c.saldo === 'number') {
       total = Math.max(0, faturaRoll.cent(-(c.saldo)));
     } else {
-      const st = await faturaRoll.statusFatura(c.grupo_id, c, competencia);
+      const st = await statusDoManual(c.grupo_id, c, competencia);
       total = st.restante;
     }
     if (total <= 0) continue;
@@ -1876,6 +1876,8 @@ cron.schedule('0 9 * * *', async () => {
 // ─────────────────────────────────────────────────────────────────
 const faturaRoll = require('../services/faturaRollover');
 const { textoAvisoAtraso, diasEntre: diasEntreAtraso } = require('../services/faturaAtrasada');
+const { statusDoManual } = require('../services/faturaVista');
+const { venceuComOBanco } = require('../services/soltarCarteira');
 const DIAS_AVISO_ATRASO = 3;
 cron.schedule('0 9 * * *', async () => {
   console.log('💳 Processando aviso de fatura atrasada...');
@@ -1923,8 +1925,12 @@ cron.schedule('0 9 * * *', async () => {
         .select('id').eq('cartao_id', c.id).eq('competencia', compVencida).maybeSingle();
       if (jaTem) continue;
 
-      const st = await faturaRoll.statusFatura(c.grupo_id, c, compVencida);
+      const st = await statusDoManual(c.grupo_id, c, compVencida);
       if (st.restante <= 0.01) continue;
+      // Cartão solto do banco: o que venceu antes disso não é atraso. Lido à
+      // parte (e só aqui) porque a coluna é da migration 229.
+      const { data: corte } = await supabase.from('wallets').select('of_solto_em').eq('id', c.id).maybeSingle();
+      if (venceuComOBanco(corte, cicloVencido.venc)) continue;
 
       const { data: grupo } = await supabase.from('grupos').select('dono_id').eq('id', c.grupo_id).maybeSingle();
       const { data: row, error } = await supabase.from('fatura_rollover').insert({

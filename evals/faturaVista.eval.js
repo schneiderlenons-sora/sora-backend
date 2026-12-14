@@ -202,10 +202,10 @@ console.log('── 4. cartão manual intocado ──');
   eq(v.fonte, 'ciclo', 'fonte é o ciclo');
   ok(v.doBanco === false, 'não é valor de banco');
 
-  // ⚠️ Cartão manual NUNCA pode ler of_faturas: ele não tem fatura publicada,
-  // e se lesse por engano a de outro cartão o valor viria de lugar nenhum.
+  // ⚠️ Cartão que NUNCA foi do banco (`of_solto_em` null) não lê of_faturas. Só o solto
+  // do banco lê, e acha as faturas DELE (eval:soltar-carteira §8).
   let leu = false;
-  await valorExibido(CARTAO_MANUAL, '2026-08', st(1200), {
+  await valorExibido({ ...CARTAO_MANUAL, of_solto_em: null }, '2026-08', st(1200), {
     faturasBanco: async () => { leu = true; return []; },
     parcelasPrevistas: async () => ({ total: 0 }),
   });

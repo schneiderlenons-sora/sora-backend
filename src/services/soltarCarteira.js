@@ -80,8 +80,28 @@ function podeSoltar(carteira, consentsVivos) {
  * transações casam por `carteira_nome` — mexer no nome aqui transformaria 2.370
  * lançamentos em conta-fantasma.
  */
-function planoDeSoltar() {
-  return { of_conta_id: null, of_consent_id: null };
+function planoDeSoltar(carteira = null, hoje = null) {
+  const patch = { of_conta_id: null, of_consent_id: null };
+  if (!ehCartao(carteira)) return patch;
+  // ⚠️ CARTÃO leva mais duas coisas (dez/2026):
+  //   · `of_limite_usado` é o número do BANCO e ficaria congelado pra sempre na
+  //     barra do limite; vazio, a tela calcula pelos lançamentos;
+  //   · `of_solto_em` é a linha de corte das faturas (ver `venceuComOBanco`).
+  return { ...patch, of_limite_usado: null, of_solto_em: hoje };
 }
 
-module.exports = { podeSoltar, planoDeSoltar };
+const ehCartao = (carteira) => !!carteira && carteira.tipo === 'Crédito';
+
+/**
+ * Esta fatura venceu quando o cartão ainda era do banco?
+ *
+ * ⚠️ Nessas, "não vi pagamento" NÃO é "não foi paga": o banco recebia o
+ * pagamento e, com a conexão encerrada, ele pode nunca ter chegado aqui. Elas
+ * são histórico e não viram atraso, aviso nem saldo passado pra frente.
+ */
+function venceuComOBanco(cartao, venc) {
+  const corte = cartao && cartao.of_solto_em ? String(cartao.of_solto_em).slice(0, 10) : null;
+  return !!(corte && venc && String(venc).slice(0, 10) < corte);
+}
+
+module.exports = { podeSoltar, planoDeSoltar, venceuComOBanco };

@@ -13,7 +13,7 @@ const supabase = require('../db/supabase');
 const { statusFatura } = require('./faturaRollover');
 const { faturasAtrasadas } = require('./faturaAtrasada');
 const { competenciaAtual, cicloPorCompetencia, competenciaVizinha, hojeSP } = require('./cicloFatura');
-const { valorExibido } = require('./faturaVista');
+const { valorExibido, statusDoManual } = require('./faturaVista');
 const { lerPrevistas: parcelasPrevistasDe } = require('./parcelasPrevistas');
 const { mapEmOrdem, memoPorRequisicao } = require('./emParalelo');
 const {
@@ -157,7 +157,7 @@ async function faturasDoGrupo(grupoId, { offset = 0 } = {}) {
           : null;
         return await faturasAtrasadas(c, {
           hoje, roladas, criadoEm,
-          status: (comp) => statusFatura(grupoId, c, comp),
+          status: (comp) => statusDoManual(grupoId, c, comp),
         });
       } catch { return []; /* informativo — nunca derruba a listagem */ }
     };
@@ -175,7 +175,10 @@ async function faturasDoGrupo(grupoId, { offset = 0 } = {}) {
     };
 
     const [{ vista, proxima }, atrasadas, publicadaDaComp, prev] = await Promise.all([
-      atualEProxima(), lerAtrasadas(), lerPublicada(), previstasDaReq(c.id, competencia),
+      atualEProxima(), lerAtrasadas(), lerPublicada(),
+      // Parcela prevista é do sync: no cartão solto do banco ela nunca mais é
+      // atualizada, e a fatura importada traz a mesma parcela como lançamento.
+      ehOF ? previstasDaReq(c.id, competencia) : { linhas: [], total: 0 },
     ]);
     const { fatura, pago, restante, quitada } = vista;
     // Compatibilidade: `vencida` = a mais recente.

@@ -19,6 +19,7 @@
 // Travado em `npm run eval:fatura-atrasada`.
 // =============================================================================
 const { competenciaAtual, competenciaVizinha, cicloPorCompetencia, hojeSP } = require('./cicloFatura');
+const { venceuComOBanco } = require('./soltarCarteira');
 
 /** Quantas faturas pra trás procurar. Mais que isso é histórico, não atraso. */
 const MAX_CICLOS_ATRASO = 6;
@@ -53,6 +54,7 @@ function cartaoTemAtraso(cartao) {
  *   • foi passada pra frente (o saldo dela — e o das anteriores — já está na
  *     seguinte; contá-la de novo seria cobrar duas vezes);
  *   • está paga (é o caso de quem paga em dia: UMA consulta, igual a antes);
+ *   • venceu quando o cartão ainda era do banco (ver soltarCarteira.js);
  *   • terminou antes de o cartão existir na Sora (histórico importado não é
  *     dívida que a pessoa deixou de pagar aqui).
  *
@@ -68,6 +70,7 @@ async function faturasAtrasadas(cartao, { hoje = hojeSP(), status, roladas = new
   for (let i = 0; i < max; i++) {
     const ciclo = cicloPorCompetencia(cartao, comp);
     if (ciclo.venc >= hoje) break; // defesa: não deveria acontecer
+    if (venceuComOBanco(cartao, ciclo.venc)) break;
     if (criadoEm && (ciclo.ultimo || ciclo.fim) < criadoEm) break;
     if (roladas.has(comp)) break;
     const st = await status(comp);

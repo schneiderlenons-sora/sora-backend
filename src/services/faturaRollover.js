@@ -303,7 +303,7 @@ async function rolarFatura({ grupoId, cartao, competencia, juros = 0, userId = n
   const ciclo = cicloPorCompetencia(cartao, competencia);
   if (!(ciclo.venc < hoje)) return { ok: false, codigo: 'nao_vencida', erro: 'Essa fatura ainda não venceu.' };
 
-  const st = await statusFatura(grupoId, cartao, competencia);
+  const st = await require('./faturaVista').statusDoManual(grupoId, cartao, competencia);
   if (!(st.restante > 0.01)) return { ok: false, codigo: 'quitada', erro: 'Essa fatura já está paga — não há o que passar.' };
 
   // Linha de controle (pode já existir: o aviso do JOB 1L a cria).

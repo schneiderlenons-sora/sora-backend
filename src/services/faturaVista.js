@@ -239,7 +239,14 @@ async function valorExibido(cartaoIn, competencia, st, deps = {}) {
   let fonte = 'ciclo';                       // de onde saiu o número (diagnóstico)
   let pagamentosLidos = null;                // lidos no ramo 1 → reaproveitados no fim
 
-  if (ehOF) {
+  // ⚠️ CARTÃO SOLTO DO BANCO (migration 229): a fatura que o banco FECHOU segue
+  // valendo pelo número dele, mesmo com o cartão já manual. Trocar pela nossa
+  // soma mudaria o valor de uma fatura fechada só porque a conexão acabou.
+  // `null` = nunca foi do banco (não pergunta); `undefined` = quem chamou não
+  // trouxe a coluna, então confere. Cartão manual comum não tem linha lá.
+  const podeTerSidoDoBanco = !ehOF && cartao.of_solto_em !== null;
+
+  if (ehOF || podeTerSidoDoBanco) {
     const faturas = await lerFaturas(cartao.id);
     const publicada = (faturas || []).find((f) => f && f.competencia === competencia);
 
@@ -271,7 +278,7 @@ async function valorExibido(cartaoIn, competencia, st, deps = {}) {
       //      publicada nenhuma não dá pra saber a qual ciclo ele pertence —
       //      aí cai no comportamento antigo (competência atual), que é o
       //      melhor palpite disponível.
-      typeof cartao.saldo === 'number' && cartao.saldo < 0
+      ehOF && typeof cartao.saldo === 'number' && cartao.saldo < 0
       && competencia === (competenciaDoSimulado(cartao, faturas) || competenciaAtual(cartao))
       && !simuladoEhOLimiteUsado(cartao, st)
     ) {
@@ -369,7 +376,7 @@ async function valorExibido(cartaoIn, competencia, st, deps = {}) {
         restante = fatura;
         fonte    = 'simulada';
       }
-    } else if (deps.parcelasPrevistas) {
+    } else if (ehOF && deps.parcelasPrevistas) {
       // ── 3. Nem publicada nem simulada (fatura futura): soma do ciclo mais as
       //      parcelas que só o banco conhece.
       const prev = await deps.parcelasPrevistas(cartao.id, competencia);
@@ -426,4 +433,15 @@ async function valorExibido(cartaoIn, competencia, st, deps = {}) {
   };
 }
 
-module.exports = { valorExibido, pagoDaPublicada, abatimentosDoCiclo, instituicaoEhMercadoPago, ehMercadoPago, cent };
+/**
+ * `statusFatura` do cartão MANUAL, respeitando a fatura que o banco fechou antes
+ * de o cartão ser solto. Pra quem nunca foi do banco é o próprio statusFatura.
+ */
+async function statusDoManual(grupoId, cartao, competencia) {
+  const st = await require('./faturaRollover').statusFatura(grupoId, cartao, competencia);
+  if (cartao.of_conta_id || cartao.of_solto_em === null) return st;
+  const { fatura, pago, restante } = await valorExibido(cartao, competencia, st);
+  return { ...st, fatura, pago, restante };
+}
+
+module.exports = { statusDoManual, valorExibido, pagoDaPublicada, abatimentosDoCiclo, instituicaoEhMercadoPago, ehMercadoPago, cent };
