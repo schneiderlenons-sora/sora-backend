@@ -166,7 +166,8 @@
     "eval:divisoes-lista": "node evals/divisoesLista.eval.js",
     "eval:texto-entrada": "node evals/textoEntrada.eval.js",
     "eval:widget-dia": "node evals/widgetDia.eval.js",
-    "eval:widget-fase4": "node evals/widgetFase4.eval.js"
+    "eval:widget-fase4": "node evals/widgetFase4.eval.js",
+    "eval:conteudo-curso": "node evals/conteudoCurso.eval.js"
   },
   "engines": {
     "node": ">=20.0.0"

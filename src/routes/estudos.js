@@ -7,6 +7,8 @@ const express  = require('express');
 const router   = express.Router();
 const supabase = require('../db/supabase');
 const auth     = require('../middlewares/auth');
+const conteudo = require('../services/conteudoCurso');
+const { hojeSP } = require('../services/compromissoPeriodo');
 
 const norm = p => p?.replace(/\D/g, '');
 
@@ -39,7 +41,7 @@ router.get('/dashboard/:phone', auth, requireGrow, async (req, res) => {
   try {
     const u = req._user;
     const hoje = new Date();
-    const hojeStr = hoje.toISOString().slice(0, 10);
+    const hojeStr = hojeSP(hoje);
     const inicioSemana = new Date(hoje); inicioSemana.setDate(inicioSemana.getDate() - 6);
     const inicioMes    = new Date(hoje); inicioMes.setDate(inicioMes.getDate() - 30);
 
@@ -66,9 +68,10 @@ router.get('/dashboard/:phone', auth, requireGrow, async (req, res) => {
     const minSemana = (sessoes || []).filter(s => s.data >= inicioSemana.toISOString().slice(0,10)).reduce((sum, s) => sum + (s.duracao_min || 0), 0);
     const minHoje   = (sessoes || []).filter(s => s.data === hojeStr).reduce((sum, s) => sum + (s.duracao_min || 0), 0);
 
+    const comAulas = await conteudo.comConteudo(supabase, u.id, cursos);
     res.json({
-      cursos: cursos || [],
-      cursos_ativos: (cursos || []).filter(c => c.status === 'ativo'),
+      cursos: comAulas,
+      cursos_ativos: comAulas.filter(c => c.status === 'ativo'),
       disciplinas: disciplinas || [],
       provas_proximas: provas || [],
       streak,
@@ -87,11 +90,11 @@ router.get('/cursos/:phone', auth, requireGrow, async (req, res) => {
     const u = req._user;
     const { tipo, status } = req.query;
     let q = supabase.from('cursos').select('*').eq('user_id', u.id).order('created_at', { ascending: false });
-    if (tipo) q = q.eq('tipo', tipo);
+    if (tipo) q = q.in('tipo', String(tipo).split(','));
     if (status) q = q.eq('status', status);
     const { data, error } = await q;
     if (error) throw error;
-    res.json(data || []);
+    res.json(await conteudo.comConteudo(supabase, u.id, data));
   } catch (e) { res.status(500).json({ erro: e.message }); }
 });
 
@@ -115,19 +118,38 @@ router.post('/cursos', auth, requireGrow, async (req, res) => {
 
 router.put('/cursos/:id', auth, requireGrow, async (req, res) => {
   try {
-    const allowed = ['nome','tipo','instituicao','instrutor','cor','icone','data_inicio','data_fim','carga_horaria_h','url','observacao','status','progresso_pct'];
+    const allowed = ['nome','tipo','instituicao','instrutor','cor','icone','data_inicio','data_fim','carga_horaria_h','url','observacao','status','progresso_pct','aulas_contam_tempo'];
     const patch = { updated_at: new Date().toISOString() };
     for (const k of allowed) if (k in req.body) patch[k] = req.body[k];
-    const { data, error } = await supabase.from('cursos').update(patch).eq('id', req.params.id).select().single();
+    const { data, error } = await supabase.from('cursos').update(patch).eq('id', req.params.id).eq('user_id', req._user.id).select().maybeSingle();
     if (error) throw error;
-    res.json(data);
+    if (!data) return res.status(404).json({ erro: 'Curso não encontrado.' });
+    // Com aulas cadastradas, o progresso é o delas, não o que veio no formulário.
+    if ('progresso_pct' in patch) await conteudo.recalcular(supabase, req._user.id, data.id);
+    res.json((await conteudo.comConteudo(supabase, req._user.id, [data]))[0]);
   } catch (e) { res.status(500).json({ erro: e.message }); }
 });
 
 router.delete('/cursos/:id', auth, requireGrow, async (req, res) => {
   try {
-    const { error } = await supabase.from('cursos').delete().eq('id', req.params.id);
+    const u = req._user.id;
+    const { data: curso, error: e1 } = await supabase.from('cursos').select('tipo').eq('id', req.params.id).eq('user_id', u).maybeSingle();
+    if (e1) throw e1;
+    if (!curso) return res.status(404).json({ erro: 'Curso não encontrado.' });
+    // Módulo de curso online não existe fora dele: sai junto. Disciplina de
+    // concurso e faculdade fica (tem notas e horas próprias).
+    let modulos = [];
+    if (conteudo.TIPOS_COM_MODULO.includes(curso.tipo)) {
+      const { data, error } = await supabase.from('disciplinas').select('id').eq('curso_id', req.params.id).eq('user_id', u);
+      if (error) throw error;
+      modulos = (data || []).map((m) => m.id);
+    }
+    const { error } = await supabase.from('cursos').delete().eq('id', req.params.id).eq('user_id', u);
     if (error) throw error;
+    if (modulos.length) {
+      const { error: e2 } = await supabase.from('disciplinas').delete().in('id', modulos).eq('user_id', u);
+      if (e2) console.error('[estudos] módulos do curso apagado:', e2.message);
+    }
     res.json({ ok: true });
   } catch (e) { res.status(500).json({ erro: e.message }); }
 });
@@ -168,19 +190,45 @@ router.put('/disciplinas/:id', auth, requireGrow, async (req, res) => {
     const allowed = ['nome','curso_id','cor','icone','prioridade','meta_minutos_semana','status','observacao'];
     const patch = {};
     for (const k of allowed) if (k in req.body) patch[k] = req.body[k];
-    const { data, error } = await supabase.from('disciplinas').update(patch).eq('id', req.params.id).select().single();
+    const { data: antes, error: e1 } = await supabase.from('disciplinas').select('curso_id').eq('id', req.params.id).eq('user_id', req._user.id).maybeSingle();
+    if (e1) throw e1;
+    if (!antes) return res.status(404).json({ erro: 'Disciplina não encontrada.' });
+    const { data, error } = await supabase.from('disciplinas').update(patch).eq('id', req.params.id).eq('user_id', req._user.id).select().single();
     if (error) throw error;
+    if ('curso_id' in patch) await conteudo.levarAulas(supabase, req._user.id, data.id, antes.curso_id, data.curso_id);
     res.json(data);
   } catch (e) { res.status(500).json({ erro: e.message }); }
 });
 
 router.delete('/disciplinas/:id', auth, requireGrow, async (req, res) => {
   try {
-    const { error } = await supabase.from('disciplinas').delete().eq('id', req.params.id);
+    const { data, error } = await supabase.from('disciplinas').delete().eq('id', req.params.id).eq('user_id', req._user.id).select('curso_id').maybeSingle();
     if (error) throw error;
+    // As aulas do módulo saíram junto (cascata): o progresso do curso muda.
+    if (data) await conteudo.recalcular(supabase, req._user.id, data.curso_id);
     res.json({ ok: true });
   } catch (e) { res.status(500).json({ erro: e.message }); }
 });
+
+// ═════════════════════════════════════════════════════════════════
+// CONTEÚDO DO CURSO: módulos e aulas (services/conteudoCurso.js)
+// ═════════════════════════════════════════════════════════════════
+const doConteudo = (fazer) => async (req, res) => {
+  try { res.json(await fazer(supabase, req._user.id, req, { grupoId: req._user.grupo_ativo })); }
+  catch (e) {
+    if (e instanceof conteudo.ErroConteudo) return res.status(e.status).json({ erro: e.message });
+    if (conteudo.faltaTabela(e)) return res.status(503).json({ erro: 'As aulas ainda não estão disponíveis. Tente de novo mais tarde.' });
+    console.error('[estudos] conteúdo:', e.message);
+    res.status(500).json({ erro: 'Não deu certo agora. Tente de novo.' });
+  }
+};
+router.get('/conteudo/:cursoId', auth, requireGrow, doConteudo((db, u, req) => conteudo.ler(db, u, req.params.cursoId)));
+router.post('/conteudo', auth, requireGrow, doConteudo((db, u, req, ctx) => conteudo.criar(db, u, ctx, req.body)));
+router.post('/conteudo/mover', auth, requireGrow, doConteudo((db, u, req) => conteudo.mover(db, u, req.body || {})));
+router.post('/conteudo/concluir-modulo', auth, requireGrow, doConteudo((db, u, req) => conteudo.concluirModulo(db, u, req.body || {})));
+router.put('/aulas/:id', auth, requireGrow, doConteudo((db, u, req) => conteudo.editarAula(db, u, req.params.id, req.body)));
+router.post('/aulas/:id/concluir', auth, requireGrow, doConteudo((db, u, req, ctx) => conteudo.concluirAula(db, u, ctx, req.params.id, req.body || {})));
+router.delete('/aulas/:id', auth, requireGrow, doConteudo((db, u, req) => conteudo.apagarAula(db, u, req.params.id)));
 
 // ═════════════════════════════════════════════════════════════════
 // PROVAS
@@ -220,7 +268,7 @@ router.put('/provas/:id', auth, requireGrow, async (req, res) => {
     const allowed = ['titulo','tipo','data','hora','disciplina_id','curso_id','peso','nota_obtida','nota_maxima','observacao','realizada'];
     const patch = {};
     for (const k of allowed) if (k in req.body) patch[k] = req.body[k];
-    const { data, error } = await supabase.from('provas').update(patch).eq('id', req.params.id).select().single();
+    const { data, error } = await supabase.from('provas').update(patch).eq('id', req.params.id).eq('user_id', req._user.id).select().single();
     if (error) throw error;
     res.json(data);
   } catch (e) { res.status(500).json({ erro: e.message }); }
@@ -228,7 +276,7 @@ router.put('/provas/:id', auth, requireGrow, async (req, res) => {
 
 router.delete('/provas/:id', auth, requireGrow, async (req, res) => {
   try {
-    const { error } = await supabase.from('provas').delete().eq('id', req.params.id);
+    const { error } = await supabase.from('provas').delete().eq('id', req.params.id).eq('user_id', req._user.id);
     if (error) throw error;
     res.json({ ok: true });
   } catch (e) { res.status(500).json({ erro: e.message }); }
@@ -262,7 +310,7 @@ router.post('/sessoes', auth, requireGrow, async (req, res) => {
     const { data: novo, error } = await supabase.from('sessoes_estudo').insert({
       grupo_id: u.grupo_ativo, user_id: u.id,
       duracao_min: parseInt(duracao_min),
-      data: data || new Date().toISOString().slice(0, 10),
+      data: data || hojeSP(),
       hora_inicio: hora_inicio || null, hora_fim: hora_fim || null,
       disciplina_id: disciplina_id || null, curso_id: curso_id || null,
       tipo: tipo || 'estudo', tema, observacao, produtividade,
@@ -274,7 +322,7 @@ router.post('/sessoes', auth, requireGrow, async (req, res) => {
 
 router.delete('/sessoes/:id', auth, requireGrow, async (req, res) => {
   try {
-    const { error } = await supabase.from('sessoes_estudo').delete().eq('id', req.params.id);
+    const { error } = await supabase.from('sessoes_estudo').delete().eq('id', req.params.id).eq('user_id', req._user.id);
     if (error) throw error;
     res.json({ ok: true });
   } catch (e) { res.status(500).json({ erro: e.message }); }
@@ -344,7 +392,7 @@ router.post('/anotacoes', auth, requireGrow, async (req, res) => {
 
 router.delete('/anotacoes/:id', auth, requireGrow, async (req, res) => {
   try {
-    const { error } = await supabase.from('anotacoes_estudo').delete().eq('id', req.params.id);
+    const { error } = await supabase.from('anotacoes_estudo').delete().eq('id', req.params.id).eq('user_id', req._user.id);
     if (error) throw error;
     res.json({ ok: true });
   } catch (e) { res.status(500).json({ erro: e.message }); }

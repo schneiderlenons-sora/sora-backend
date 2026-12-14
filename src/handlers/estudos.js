@@ -4,6 +4,8 @@
 // ─────────────────────────────────────────────────────────────────
 const supabase = require('../db/supabase');
 const { enviarTexto } = require('../services/mensageiro');
+const { hojeSP } = require('../services/compromissoPeriodo');
+const { nomeDoEstudo } = require('../services/conteudoCurso');
 
 const norm = s => (s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').trim();
 
@@ -82,7 +84,7 @@ module.exports = async function handleEstudos(mensagem, ctx) {
 
     await supabase.from('sessoes_estudo').insert({
       grupo_id: grupoId, user_id: user.id, disciplina_id: disciplinaId,
-      data: new Date().toISOString().slice(0, 10),
+      data: hojeSP(),
       duracao_min: duracao, tipo: 'estudo',
     });
 
@@ -119,7 +121,7 @@ module.exports = async function handleEstudos(mensagem, ctx) {
   if (/^(minhas\s+disciplinas|materias|matérias|disciplinas|meu\s+streak|streak\s+estudos?)$/i.test(msg)) {
     const streak = await calcStreak(user.id);
     const { data: discs } = await supabase.from('disciplinas')
-      .select('*').eq('user_id', user.id).eq('status', 'ativa').order('prioridade', { ascending: false });
+      .select('*, cursos(nome, tipo)').eq('user_id', user.id).eq('status', 'ativa').order('prioridade', { ascending: false });
 
     const inicioSemana = new Date(); inicioSemana.setDate(inicioSemana.getDate() - 6);
     const { data: sessoes } = await supabase.from('sessoes_estudo')
@@ -132,8 +134,16 @@ module.exports = async function handleEstudos(mensagem, ctx) {
     });
     const totalSemana = Object.values(minPorDisc).reduce((a, b) => a + b, 0);
 
-    const linhas = (discs || []).slice(0, 10).map(d => {
-      const min = minPorDisc[d.id] || 0;
+    // Os módulos de um curso online viram uma linha só, com o nome do curso.
+    const itens = new Map();
+    for (const d of discs || []) {
+      const nome = nomeDoEstudo(d), chave = nome === d.nome ? d.id : `curso:${d.curso_id}`;
+      const i = itens.get(chave) || { nome, icone: d.icone, min: 0 };
+      i.min += minPorDisc[d.id] || 0;
+      itens.set(chave, i);
+    }
+    const linhas = [...itens.values()].slice(0, 10).map(d => {
+      const min = d.min;
       const h = Math.floor(min/60), mm = min%60;
       return `${d.icone || '📚'} *${d.nome}* — ${h ? h+'h' : ''}${mm ? mm+'min' : (h ? '' : '0min')}`;
     });

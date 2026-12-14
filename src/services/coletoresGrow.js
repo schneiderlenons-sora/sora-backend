@@ -15,6 +15,7 @@
 // =====================================================================
 const supabase = require('../db/supabase');
 const hi = require('./habitoIntervalo');
+const { nomeDoEstudo } = require('./conteudoCurso');
 
 /** Quantos dias tem o intervalo [ini, fim). */
 function diasNoPeriodo(ini, fim) {
@@ -132,8 +133,8 @@ async function coletarEstudos(userId, ini, fim) {
   let disciplinaForte = null;
   const topId = Object.entries(porDisciplina).sort((a, b) => b[1] - a[1])[0]?.[0];
   if (topId) {
-    const { data: d } = await supabase.from('disciplinas').select('nome').eq('id', topId).maybeSingle();
-    disciplinaForte = d?.nome || null;
+    const { data: d } = await supabase.from('disciplinas').select('nome, cursos(nome, tipo)').eq('id', topId).maybeSingle();
+    disciplinaForte = nomeDoEstudo(d); // módulo de curso online aparece pelo nome do curso
   }
 
   return {
