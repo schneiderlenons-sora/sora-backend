@@ -1058,12 +1058,12 @@ router.get('/:phone/exportar', auth, exigirPlano('kit', 'premium', 'platinum'), 
     if (!grupoId) return res.status(404).json({ erro: 'Não encontrado' });
     // ⚠️ Em páginas: o banco devolve no máximo 1.000 linhas por consulta, e
     // parar na primeira entregaria o arquivo incompleto sem avisar.
-    const tudo = async (tabela, campos, { tolerante = false } = {}) => {
+    const tudo = async (tabela, campos) => {
       const linhas = [];
       for (let de = 0; ; de += 1000) {
         const { data, error } = await supabase.from(tabela).select(campos)
           .eq('grupo_id', grupoId).order('id').range(de, de + 999);
-        if (error) { if (tolerante) return []; throw error; }
+        if (error) throw error; // nunca entregar o arquivo pela metade em silêncio
         linhas.push(...(data || []));
         if ((data || []).length < 1000) return linhas;
       }
@@ -1072,7 +1072,7 @@ router.get('/:phone/exportar', auth, exigirPlano('kit', 'premium', 'platinum'), 
     const { separarCaixinhasDoGrupo } = require('../services/contaDaEmpresa');
     const [investimentos, movimentos, aportes, caixinhas, historico] = await Promise.all([
       tudo('investimentos', '*'),
-      tudo('investimento_movimentos', '*, investimentos(nome, ticker, tipo, instituicao)', { tolerante: true }),
+      tudo('investimento_movimentos', '*, investimentos(nome, ticker, tipo, instituicao)'),
       tudo('aportes', '*, investimentos(nome)'),
       tudo('of_caixinhas', '*'),
       P.lerHistorico(grupoId),
