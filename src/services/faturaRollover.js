@@ -163,7 +163,7 @@ async function somaFaturaCiclo(grupoId, cartaoNome, ciclo, cicloAnterior) {
   // seriam duas idas pra cada fatura calculada.
   const [{ data }, { data: ult }] = await Promise.all([
     supabase.from('transacoes')
-      .select('valor, valor_moeda, tipo, categoria, transferencia, data, of_bill_post_date, parcela_num')
+      .select('valor, valor_moeda, tipo, categoria, observacao, of_tx_id, transferencia, data, of_bill_post_date, parcela_num')
       .eq('grupo_id', grupoId).ilike('carteira_nome', cartaoNome)
       .gte('data', folga(inicioBusca, -8)).lt('data', folga(ciclo.fimExcl, 8)),
     // ⚠️ O RELÓGIO DO EMISSOR É DO CARTÃO, NUNCA DA JANELA — e essa distinção
@@ -485,17 +485,20 @@ async function registrarPagamentosDoOF(grupoId, cartao) {
     if (!grupoId || !cartao?.id || !cartao?.nome) return 0;
     // ⚠️ `ehPagamentoFaturaCat` (valorFatura.js), NÃO o `ehPagamentoFatura` do
     // catálogo: aquele compara a string EXATA e devolve false pra '💳 Fatura'.
-    const { ehPagamentoFaturaCat } = require('./valorFatura');
+    // E pela DESCRIÇÃO do banco também (`ehPagamentoDeFatura`): o pagamento
+    // gravado com a categoria do cliente saía da soma da fatura (valorFatura)
+    // e tem de entrar aqui como pago — senão a fatura paga apareceria em aberto.
+    const { ehPagamentoDeFatura } = require('./valorFatura');
 
     // Só o que veio do banco (`of_tx_id`) e é reconhecidamente pagamento de
     // fatura. Lançamento manual continua entrando pelo fluxo do painel.
     const { data: pgs } = await supabase.from('transacoes')
-      .select('id, valor, valor_moeda, data, categoria, transferencia, of_tx_id')
+      .select('id, tipo, valor, valor_moeda, data, categoria, observacao, transferencia, of_tx_id')
       .eq('grupo_id', grupoId).ilike('carteira_nome', cartao.nome)
       .eq('tipo', 'Recebimento').not('of_tx_id', 'is', null)
       .order('data', { ascending: false }).limit(200);
     const candidatos = (pgs || []).filter(
-      (t) => t.transferencia === true && ehPagamentoFaturaCat(t.categoria) && Number(t.valor_moeda ?? t.valor) > 0);
+      (t) => t.transferencia === true && ehPagamentoDeFatura(t) && Number(t.valor_moeda ?? t.valor) > 0);
     if (!candidatos.length) return 0;
 
     // Quais já foram registrados (chave: transacao_id).

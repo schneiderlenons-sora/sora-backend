@@ -2508,30 +2508,37 @@ function linhaUnica(mapa, ofTxId) {
 // reconferindo cada linha antes de gravar — o banco só estreita a leitura.
 const PG_DESC_GENERICA = '^[[:space:]]*(pix|ted|doc|transfer[êÊe]ncia|transferencia|pagamento|dep[óÓo]sito|deposito|saque|d[éÉe]bito|debito|cr[éÉe]dito|credito|compra|boleto|tarifa|estorno|recebimento|envio)[[:space:]]*$';
 /**
- * BACKFILL do mês de faturamento declarado pelo emissor (migration 162).
+ * Mês de faturamento declarado pelo emissor (migration 162), SEMPRE o atual.
  *
  * Irmão do `backfillBillPostDate` logo abaixo, e SEPARADO de propósito: se a
  * 162 ainda não rodou, o update desta coluna falha — e num update conjunto ele
  * levaria junto o preenchimento do `of_bill_post_date`, que já funciona.
  *
- * ⚠️ ADITIVO E SÓ ISSO: preenche onde está NULL, nunca sobrescreve, e nenhum
- * cálculo lê esta coluna. Rodar isto não muda um centavo em tela nenhuma — é
- * coleta pra poder MEDIR o campo do emissor contra a nossa reconstrução.
+ * ⚠️ ACOMPANHA O BANCO, NÃO SÓ PREENCHE O VAZIO (mudou em 14/12/2026). Nasceu
+ * aditivo ("preenche onde está NULL, nunca sobrescreve") quando nenhum cálculo
+ * lia a coluna. Desde 27/11 a FATURA CONFERIDA PELO LIMITE (marcaDoBanco.js)
+ * lê — e o emissor MUDA a marcação depois: compra feita no dia do fechamento
+ * nasce marcada pra fatura que fecha e, lançada depois, passa pra seguinte; o
+ * Mercado Pago remarca parcelas. Com a marcação congelada da 1ª vez, a soma
+ * "aberta + depois" deixava de bater com o limite usado e a fatura caía no
+ * limite usado INTEIRO. RELATO (Breno, MP): uma corrida de R$ 31,00 congelada
+ * em 2026-12 (o banco já dizia 2027-01) fez a tela mostrar R$ 618,34 — o limite
+ * usado com as parcelas de fev a mai — no lugar de R$ 322,79. Medição antes de
+ * subir: docs/claude/cartoes-faturas.md, "Marcação do emissor acompanha o banco".
+ * Só a coluna da marcação muda; data, valor e categoria da linha não.
  */
 async function backfillBillForecast(grupoId, normalizadas) {
   const linhas = (normalizadas || []).filter((t) => t && t.externalId && t.billForecast);
   if (!linhas.length) return 0;
-  // Só voltam as que ainda estão VAZIAS — preenchida não é tocada, igual antes.
   let mapa;
   try {
-    mapa = await linhasPorOfTxId(grupoId, linhas.map((t) => t.externalId),
-      'id, of_bill_forecast', (q) => q.is('of_bill_forecast', null));
+    mapa = await linhasPorOfTxId(grupoId, linhas.map((t) => t.externalId), 'id, of_bill_forecast');
   } catch { return 0; }                     // migration 162 pendente: para
   let n = 0;
   for (const t of linhas) {
     try {
       const atual = linhaUnica(mapa, t.externalId);
-      if (!atual || atual.of_bill_forecast) continue;   // já tem, não mexe
+      if (!atual || atual.of_bill_forecast === t.billForecast) continue;   // igual ao banco: não mexe
       const { error: e2 } = await supabase.from('transacoes')
         .update({ of_bill_forecast: t.billForecast }).eq('id', atual.id);
       if (e2) return n;                        // coluna ausente: para, sem ruído
@@ -3462,9 +3469,9 @@ async function sincronizarConsentimento(consentId, { dias = 90 } = {}) {
         // Preenche a data de lançamento do emissor no histórico já importado
         // (migration 130). Aditivo: só onde está null.
         const bpdPreenchidas = await backfillBillPostDate(grupoId, normalizadas);
-        // Idem pro mês de faturamento declarado pelo emissor (migration 162).
-        // ⚠️ SÓ COLETA — nenhum cálculo lê essa coluna; ver o comentário da
-        // função. Não altera valor de fatura nenhuma.
+        // Mês de faturamento declarado pelo emissor (migration 162), sempre o
+        // ATUAL: a fatura conferida pelo limite, logo abaixo, lê esta coluna e o
+        // emissor remarca linhas depois do 1º envio (ver o comentário da função).
         await backfillBillForecast(grupoId, normalizadas);
         novasTx += novas;
 

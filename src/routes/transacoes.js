@@ -4,6 +4,7 @@ const router   = express.Router();
 const supabase = require('../db/supabase');
 // A conta do saldo ao editar uma transação — compartilhada com o WhatsApp.
 const { ajustesDeSaldo } = require('../services/alterarTransacao');
+const { travarSeMudouData, faltaColunaTravada, semTrava } = require('../services/dataTravada');
 const auth     = require('../middlewares/auth');
 const { exigirPermissao } = require('../middlewares/permissao');
 const { calcularResumo, calcularResumoAnual } = require('../services/resumoTransacoes');
@@ -1151,6 +1152,10 @@ router.put('/:id', auth, exigirPermissao('admin', 'escrita'), async (req, res) =
     const { data: antes } = await supabase.from('transacoes')
       .select('*').eq('id', req.params.id).eq('grupo_id', req.grupoId).maybeSingle();
 
+    // Data mudada À MÃO numa linha do banco: trava, pra o sync não desfazer
+    // (relato do Breno, 14/12/2026 — services/dataTravada.js).
+    patch = travarSeMudouData(antes, patch);
+
     // O formulário só conhece Gasto/Recebimento: sem isto, editar a data de uma
     // transferência a transformava em gasto e perdia a conta de destino.
     if (transfConta.ehTransferenciaDeContas(antes)) patch = transfConta.patchDaTransferencia(antes, patch);
@@ -1188,8 +1193,13 @@ router.put('/:id', auth, exigirPermissao('admin', 'escrita'), async (req, res) =
     }
 
     // Só edita transação do próprio grupo (anti-IDOR)
-    const { data: tx, error } = await supabase.from('transacoes')
+    let { data: tx, error } = await supabase.from('transacoes')
       .update(patch).eq('id', req.params.id).eq('grupo_id', req.grupoId).select().single();
+    // Sem a migration 208 a edição sai como antes, só sem a trava.
+    if (faltaColunaTravada(error)) {
+      ({ data: tx, error } = await supabase.from('transacoes')
+        .update(semTrava(patch)).eq('id', req.params.id).eq('grupo_id', req.grupoId).select().single());
+    }
     if (error) throw error;
 
     // Reconcilia o saldo da carteira: efeito = pago ? (Gasto −valor / Receita +valor) : 0.

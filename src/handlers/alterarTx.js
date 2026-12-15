@@ -18,6 +18,7 @@ const { moverSaldo } = require('../services/saldoCarteira');
 const { garantirCarteira } = require('../services/carteiraGarantida');
 const { formatadorDoGrupo, formatar } = require('../services/moeda');
 const { planoDeAlteracao, ajustesDeSaldo, ROTULO } = require('../services/alterarTransacao');
+const { travarSeMudouData, faltaColunaTravada, semTrava } = require('../services/dataTravada');
 
 /** Data `YYYY-MM-DD` → `DD/MM`. */
 function dataCurta(v) {
@@ -171,8 +172,15 @@ async function alterarTx({ phone, grupoId, data, resolverCarteiraReal }) {
   }
 
   // ── 5. GRAVA ──────────────────────────────────────────────────────────────
-  const { data: txNova, error } = await supabase.from('transacoes')
-    .update(patch).eq('id', tx.id).eq('grupo_id', grupoId).select().single();
+  // Data mudada numa linha do banco: trava, pra o sync não desfazer
+  // (services/dataTravada.js). Sem a migration 208, grava como antes.
+  const patchFinal = travarSeMudouData(tx, patch);
+  let { data: txNova, error } = await supabase.from('transacoes')
+    .update(patchFinal).eq('id', tx.id).eq('grupo_id', grupoId).select().single();
+  if (faltaColunaTravada(error)) {
+    ({ data: txNova, error } = await supabase.from('transacoes')
+      .update(semTrava(patchFinal)).eq('id', tx.id).eq('grupo_id', grupoId).select().single());
+  }
 
   // ⚠️ O ERRO É LIDO. A família de bugs mais cara deste projeto é
   // `const { data } = await ...` sem checar `error`: a gravação falha, a

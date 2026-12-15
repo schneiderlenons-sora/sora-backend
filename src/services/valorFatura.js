@@ -44,6 +44,40 @@ function ehPagamentoFaturaCat(categoria) {
   return limpo === 'fatura' || limpo === 'fatura cartao';
 }
 
+// Pagamento da fatura reconhecido pela DESCRIÇÃO do banco, para quando a linha
+// foi gravada com outra categoria (regra do cliente, "Outros", o "PAGTO.BOLETO"
+// da Caixa). Morava em marcaDoBanco.js; veio pra cá pra ser UMA regra só.
+//
+// RELATO (Breno, 14/12/2026): o pagamento de R$ 1.240,34 do Mercado Pago,
+// com a categoria "Pagamento Cartão de Credito" criada por ele, era contado
+// como ESTORNO e zerava a soma da fatura seguinte ("A soma dos lançamentos
+// abaixo é R$ 0,00" com R$ 370,92 de compras na tela). Medido na base: 47
+// linhas em 7 grupos, todas pagamento de verdade (ver docs/claude/cartoes-faturas.md).
+// ⚠️ FRASES INTEIRAS, nunca "pagamento" solto: "PAGAMENTO CASHBACK TAG" é
+// consumo que voltou e tem de continuar abatendo.
+const RE_PAGAMENTO = /pagamento\s+(da\s+|de\s+)?fatura|pagamento\s+recebido|obrigado\s+pelo\s+pagamento|pagamento\s+(com\s+saldo|on\s*-?\s*line|debito\s+automatico)|\bpagto\b|\bpgto\b/i;
+
+function semAcento(s) {
+  return String(s || '').normalize('NFD').replace(/[\u0300-\u036F]/g, '');
+}
+
+/**
+ * A linha é o PAGAMENTO de uma fatura (e não um estorno/crédito)?
+ * Pela categoria OU pela descrição que o banco mandou. Fonte única: a soma da
+ * fatura, a marcação do emissor (marcaDoBanco) e o registro em
+ * `pagamentos_fatura` (faturaRollover) usam esta mesma regra — se uma delas
+ * reconhecesse o pagamento e outra não, ele sairia da soma sem entrar como pago.
+ */
+function ehPagamentoDeFatura(t) {
+  if (!t || t.tipo !== 'Recebimento') return false;
+  return ehPagamentoFaturaCat(t.categoria) || ehPagamentoPelaDescricao(t);
+}
+
+/** Só a parte da DESCRIÇÃO (sem olhar a categoria). */
+function ehPagamentoPelaDescricao(t) {
+  return !!t && t.tipo === 'Recebimento' && RE_PAGAMENTO.test(semAcento(t.observacao));
+}
+
 /**
  * Quanto esta linha soma na fatura do ciclo.
  *
@@ -83,6 +117,13 @@ function valorNaFatura(t) {
   if (t.transferencia !== true) return 0;
 
   if (ehPagamentoFaturaCat(t.categoria)) return 0;
+  // ⚠️ Pela DESCRIÇÃO só na linha que VEIO DO BANCO (`of_tx_id`). É a mesma
+  // linha que `registrarPagamentosDoOF` registra como pago: sai da soma E
+  // entra como pagamento, e a fatura paga continua paga. Em cartão MANUAL
+  // ninguém a registraria — medido (14/12/2026): um cartão manual com
+  // "PAGTO.BOLETO" importado de OFX iria de R$ 1.828 pra R$ 9.875 em aberto.
+  // Quem busca transação pra somar fatura PRECISA pedir `observacao` e `of_tx_id`.
+  if (t.of_tx_id && ehPagamentoPelaDescricao(t)) return 0;
   return -v;
 }
 
@@ -92,4 +133,4 @@ function somarFatura(transacoes) {
   return Math.max(0, cent(total));
 }
 
-module.exports = { valorNaFatura, somarFatura, ehPagamentoFaturaCat, cent };
+module.exports = { valorNaFatura, somarFatura, ehPagamentoFaturaCat, ehPagamentoDeFatura, ehPagamentoPelaDescricao, cent };

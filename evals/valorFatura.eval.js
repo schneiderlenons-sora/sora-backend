@@ -18,7 +18,7 @@
 //
 // Rodar:  npm run eval:valor-fatura
 // =============================================================================
-const { valorNaFatura, somarFatura, ehPagamentoFaturaCat } = require('../src/services/valorFatura');
+const { valorNaFatura, somarFatura, ehPagamentoFaturaCat, ehPagamentoDeFatura } = require('../src/services/valorFatura');
 
 const falhas = [];
 const ok = (c, m) => { if (!c) falhas.push(m); };
@@ -117,6 +117,31 @@ console.log('── 6. bordas ──');
 
   // Centavos: soma de float não pode vazar 0.30000000000000004.
   eq(somarFatura([compra(0.1), compra(0.2)]), 0.3, 'arredonda centavo corretamente');
+}
+console.log('  ok');
+
+// ── 7. Pagamento com a categoria do CLIENTE (Breno, 14/12/2026) ─────────
+// O pagamento vindo do banco com outra categoria (regra dele: "Pagamento
+// Cartão de Credito", ou "Outros") era contado como ESTORNO e zerava a soma.
+console.log('── 7. pagamento reconhecido pela descrição do banco ──');
+{
+  const doBanco = (v, categoria, observacao) => ({ tipo: 'Recebimento', valor: v, categoria, observacao, transferencia: true, of_tx_id: 'OF-' + v });
+  eq(valorNaFatura(doBanco(1240.34, 'Pagamento Cartão de Credito', 'Pagamento da fatura')), 0, 'MP: categoria do cliente + "Pagamento da fatura" é neutro');
+  eq(valorNaFatura(doBanco(852.43, 'Outros', 'PAGAMENTO DE FATURA')), 0, 'PicPay: "Outros" + "PAGAMENTO DE FATURA" é neutro');
+  eq(valorNaFatura(doBanco(70, 'Reembolso', 'Pagamento recebido')), 0, 'Nubank: "Pagamento recebido" é neutro');
+  eq(valorNaFatura(doBanco(932.21, 'Reembolso', 'PAGTO.BOLETO')), 0, 'Caixa: "PAGTO.BOLETO" é neutro');
+  // A lista da fatura do relato: 11 compras (333,75), 2 estornos e o pagamento.
+  const lista = [compra(333.75), doBanco(51.85, 'Reembolso', 'MERCADOLIVRE*MERCADOLI'), doBanco(27.28, 'Reembolso', 'MERCADOLIVRE*MERCADOLIVRE'), doBanco(1240.34, 'Pagamento Cartão de Credito', 'Pagamento da fatura')];
+  eq(somarFatura(lista), 254.62, 'a soma do relato sai 254,62 (era 0,00): compras − estornos, pagamento fora');
+  // Estorno e cashback CONTINUAM abatendo.
+  eq(valorNaFatura(doBanco(27.28, 'Reembolso', 'MERCADOLIVRE*MERCADOLIVRE')), -27.28, 'estorno do banco continua abatendo');
+  eq(valorNaFatura(doBanco(5, 'Reembolso', 'PAGAMENTO CASHBACK TAG')), -5, '"PAGAMENTO CASHBACK TAG" é cashback: continua abatendo');
+  eq(valorNaFatura(doBanco(40, 'Reembolso', 'Estorno de compra')), -40, 'estorno comum continua abatendo');
+  // ⚠️ Linha MANUAL (sem of_tx_id): ninguém a registra como pago, então fica como era.
+  eq(valorNaFatura({ tipo: 'Recebimento', valor: 932.21, categoria: 'Reembolso', observacao: 'PAGTO.BOLETO', transferencia: true }), -932.21, 'linha manual/OFX com cara de pagamento: igual antes (não some da conta)');
+  // A regra completa (categoria OU descrição) é a do registro em pagamentos_fatura.
+  ok(ehPagamentoDeFatura(doBanco(1, 'Outros', 'Pagamento da fatura')) && ehPagamentoDeFatura({ tipo: 'Recebimento', categoria: 'Fatura' }), 'ehPagamentoDeFatura: categoria OU descrição');
+  ok(!ehPagamentoDeFatura({ tipo: 'Gasto', observacao: 'Pagamento da fatura' }), 'Gasto nunca é pagamento');
 }
 console.log('  ok');
 

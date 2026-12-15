@@ -27,23 +27,11 @@
 // (367,80 → 112,30) e um Nubank com uma compra lançada depois do fechamento
 // (1.871,90 → 1.795,23). Os outros 71 não mudam.
 // =============================================================================
-const { ehPagamentoFaturaCat } = require('./valorFatura');
+// O pagamento (pela categoria OU pela descrição do banco) é a mesma regra da
+// soma da fatura: mora em valorFatura.js.
+const { ehPagamentoDeFatura } = require('./valorFatura');
 
 const cent = (v) => Math.round((Number(v) || 0) * 100) / 100;
-
-// Pagamento da fatura gravado com outra categoria (regra do cliente, "Outros",
-// o "PAGTO.BOLETO" da Caixa) — medido em 27/11/2026: 19 linhas em 5 grupos.
-const RE_PAGAMENTO = /pagamento\s+(da\s+|de\s+)?fatura|pagamento\s+recebido|obrigado\s+pelo\s+pagamento|pagamento\s+(com\s+saldo|on\s*-?\s*line|debito\s+automatico)|\bpagto\b|\bpgto\b/i;
-
-function semAcento(s) {
-  return String(s || '').normalize('NFD').replace(/[\u0300-\u036F]/g, '');
-}
-
-/** A linha é o PAGAMENTO de uma fatura (e não um estorno/crédito)? */
-function ehPagamentoDeFatura(t) {
-  if (!t || t.tipo !== 'Recebimento') return false;
-  return ehPagamentoFaturaCat(t.categoria) || RE_PAGAMENTO.test(semAcento(t.observacao));
-}
 
 /** Quanto a linha pesa numa fatura: compra +, crédito −, pagamento 0. */
 function pesoNaFatura(t) {
