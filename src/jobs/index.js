@@ -1140,6 +1140,14 @@ cron.schedule('*/15 * * * *', async () => {
         if (String(u.of_fim_avisado_em || '').slice(0, 10) === sp.dataStr) continue;
         if (!(await avisosLigados(u.id))) continue;
 
+        // ⚠️ SÓ QUEM VAI PERDER O BANCO. Quem não tem nenhum conectado, ou tem
+        // todos cobertos pela franquia do plano (assinou o Premium e cancelou a
+        // avulsa), receberia "a Sora para de buscar seus lançamentos" sem ser
+        // verdade. Contagem que falhou não cala o aviso.
+        const { count: bancos, error: erroBancos } = await supabase.from('of_conexoes')
+          .select('id', { count: 'exact', head: true }).eq('user_id', u.id);
+        if (!erroBancos && bancos <= ((await acessoOpenFinance(u.id)).franquia || 0)) continue;
+
         // Marca ANTES de enviar — à prova de restart, igual ao resto do job.
         await supabase.from('users')
           .update({ of_fim_avisado_em: new Date().toISOString() }).eq('id', u.id);
