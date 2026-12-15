@@ -135,7 +135,9 @@ function versaoAntiga(supabase, S) {
         const { data: atual, error } = await supabase.from('transacoes')
           .select('id, of_bill_forecast').eq('grupo_id', grupoId).eq('of_tx_id', t.externalId).maybeSingle();
         if (error) return n;
-        if (!atual || atual.of_bill_forecast) continue;
+        // Desde 14/12/2026 o mês acompanha o banco (relato do Breno): só não
+        // grava quando já é igual.
+        if (!atual || atual.of_bill_forecast === t.billForecast) continue;
         const { error: e2 } = await supabase.from('transacoes').update({ of_bill_forecast: t.billForecast }).eq('id', atual.id);
         if (e2) return n;
         n++;
@@ -225,7 +227,7 @@ async function rodar(versao, cen) {
   }
   const T = new Map(nova.banco.tabelas.transacoes.map((r) => [r.id, r]));
   ok(T.get('r1').observacao === 'Pix para Maria Silva', '"Pix" genérico ganhou a descrição do banco');
-  ok(T.get('r2').observacao === 'MERCADO X' && T.get('r2').of_bill_forecast === '2026-09', 'linha já preenchida não foi tocada');
+  ok(T.get('r2').observacao === 'MERCADO X' && T.get('r2').of_bill_post_date === '2026-09-02' && T.get('r2').of_bill_forecast === '2026-10', 'linha já preenchida: só o mês do banco acompanha');
   ok(String(T.get('r3').data).startsWith('2026-08-20') && T.get('r3').pago === true, 'parcela na data da compra foi movida');
   ok(T.get('r4').pago === true, 'parcela na data certa virou paga');
   ok(T.get('r5').pago === true, 'antecipada continua paga');
@@ -234,8 +236,8 @@ async function rodar(versao, cen) {
   // m298 (1º lote), m301 (2º) e m698 (3º) nascem vazias — múltiplos de 3 já vêm preenchidos.
   ok(T.get('m298').of_bill_forecast === '2026-09' && T.get('m301').of_bill_forecast === '2026-09' && T.get('m698').of_bill_forecast === '2026-09',
     'backfill atravessa as fronteiras dos lotes de 300');
-  ok(T.get('m0').of_bill_forecast === '2026-08' && T.get('m300').of_bill_forecast === '2026-08',
-    'forecast já preenchido não é sobrescrito');
+  ok(T.get('m0').of_bill_forecast === '2026-09' && T.get('m300').of_bill_forecast === '2026-09',
+    'forecast já preenchido acompanha o banco');
   ok(T.get('m298').of_bill_post_date === '2026-08-16' && T.get('m698').of_bill_post_date === '2026-08-16',
     'post_date também atravessa os lotes');
   console.log('  ok');

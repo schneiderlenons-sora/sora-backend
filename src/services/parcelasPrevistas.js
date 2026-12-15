@@ -41,6 +41,7 @@
 // =============================================================================
 
 const { competenciaAtual, competenciaVizinha, cicloPorCompetencia } = require('./cicloFatura');
+const { ehAnuidadeDoCartao } = require('./anuidade');
 
 const cent = (v) => Math.round((Number(v) || 0) * 100) / 100;
 const ymd = (d) => (d ? String(d).slice(0, 10) : null);
@@ -164,6 +165,9 @@ function projetar(lista, cartao, hoje) {
   for (const c of deduplicar(lista)) {
     const compraEm = ymd(c.compradoEm);
     if (!compraEm) continue;
+    // Cada cobrança mensal da anuidade vem como um "12x" próprio: projetar
+    // todas empilhava dezenas de parcelas que não existem (services/anuidade.js).
+    if (ehAnuidadeDoCartao(c.descricao)) continue;
     // Competência da 1ª parcela = a fatura em que a COMPRA caiu.
     const compCompra = competenciaDaCompra(cartao, compraEm);
 
@@ -385,13 +389,30 @@ async function lerPrevistas(cartaoId, competencia) {
       .eq('cartao_id', cartaoId).eq('competencia', competencia)
       .order('valor', { ascending: false });
     if (error) return { linhas: [], total: 0 };
-    const linhas = data || [];
+    // A anuidade projetada antes de 15/12/2026 fica na tabela até o próximo sync.
+    const linhas = (data || []).filter((p) => !ehAnuidadeDoCartao(p.descricao));
     return { linhas, total: cent(linhas.reduce((s, p) => s + (Number(p.valor) || 0), 0)) };
   } catch { return { linhas: [], total: 0 }; }
 }
 
+/** Soma das parcelas previstas NESTA competência e DEPOIS dela. */
+async function previstasDesde(cartaoId, competencia) {
+  const supabase = require('../db/supabase');
+  const { data, error } = await supabase.from('of_parcelas_previstas')
+    .select('competencia, descricao, valor')
+    .eq('cartao_id', cartaoId).gte('competencia', competencia);
+  if (error) throw error;
+  const r = { nesta: 0, depois: 0 };
+  for (const p of data || []) {
+    if (ehAnuidadeDoCartao(p.descricao)) continue;
+    r[p.competencia === competencia ? 'nesta' : 'depois'] += Number(p.valor) || 0;
+  }
+  return { nesta: cent(r.nesta), depois: cent(r.depois) };
+}
+
 module.exports = {
+  previstasDesde,
   normalizar, deduplicar, projetar, daCompetencia, instante,
   competenciaDaCompra,
-  jaEhTransacao, gravarParcelasPrevistas, lerPrevistas,
+  jaEhTransacao, mesmaDescricao, gravarParcelasPrevistas, lerPrevistas,
 };

@@ -152,9 +152,8 @@ async function lerFoto(grupoId) {
     try {
       const comp = competenciaAtual(w);
       const de = competenciaVizinha(w, comp, 1);
-      const { data } = await supabase.from('of_parcelas_previstas')
-        .select('valor, competencia').eq('cartao_id', w.id).gte('competencia', de);
-      previstas = (data || []).reduce((s, p) => s + cent(p.valor), 0);
+      const r = await require('../services/parcelasPrevistas').previstasDesde(w.id, de);
+      previstas = cent(r.nesta + r.depois);
     } catch { /* migration 116 pode não ter rodado — projeção é opcional */ }
 
     parcelasFuturasTotal += naBase(previstas);

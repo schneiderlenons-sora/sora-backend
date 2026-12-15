@@ -155,13 +155,33 @@ function abatimentosDoCiclo({ totalAnterior, fechAnterior, fimCiclo, pagamentos 
  * igualdade é esperada e o número é adotado como antes — é o caso que o
  * `eval:fatura-of` trava (`faturaPorLimite(3423.57, 0) = 3423.57`).
  */
-function simuladoEhOLimiteUsado(cartao, st) {
+function simuladoEhOLimiteUsado(cartao, st, previstas = null) {
   const usado = Number(cartao && cartao.of_limite_usado);
   if (!Number.isFinite(usado) || usado <= 0) return false;
   // O simulado é exatamente o limite usado?
   if (Math.abs(cent(-cartao.saldo) - cent(usado)) > 0.01) return false;
   // …e existe movimento no ciclo aberto, que o emissor deveria ter contado?
-  return cent(st && st.fatura) > 0;
+  if (cent(st && st.fatura) > 0) return true;
+  // ⚠️ PARCELA DE FATURA SEGUINTE DENTRO DO LIMITE USADO é a mesma contradição:
+  // ela ocupa o limite e não é desta fatura, então o usado não pode ser o valor
+  // dela. Sem isto, nos dias logo após o fechamento (ciclo sem compra nova) a
+  // fatura mostrava o limite usado inteiro. Medido em 15/12/2026: R$ 7.160,70
+  // num cartão cuja parcela do mês é 529,15 e as seguintes somam 6.631,55 —
+  // exatamente 7.160,70. As parcelas têm de CABER no usado (folga de R$ 1 pelo
+  // arredondamento): se não cabem, a projeção é que está velha, e o banco vale.
+  const nesta = cent(previstas && previstas.nesta), depois = cent(previstas && previstas.depois);
+  return depois > 0 && nesta + depois <= usado + 1;
+}
+
+/** { nesta, depois } das parcelas previstas; só lê quando muda a decisão. */
+async function previstasPraTrava(cartao, competencia, st, deps) {
+  if (cent(st && st.fatura) > 0) return null;
+  const usado = Number(cartao && cartao.of_limite_usado);
+  if (!(usado > 0) || Math.abs(cent(-cartao.saldo) - cent(usado)) > 0.01) return null;
+  try {
+    const ler = deps.previstasDesde || require('./parcelasPrevistas').previstasDesde;
+    return await ler(cartao.id, competencia);
+  } catch { return null; }
 }
 
 /**
@@ -280,7 +300,7 @@ async function valorExibido(cartaoIn, competencia, st, deps = {}) {
       //      melhor palpite disponível.
       ehOF && typeof cartao.saldo === 'number' && cartao.saldo < 0
       && competencia === (competenciaDoSimulado(cartao, faturas) || competenciaAtual(cartao))
-      && !simuladoEhOLimiteUsado(cartao, st)
+      && !simuladoEhOLimiteUsado(cartao, st, await previstasPraTrava(cartao, competencia, st, deps))
     ) {
       // ⚠️ O SIMULADO MANDA SOZINHO — NÃO SOMAR NADA EM CIMA DELE.
       //

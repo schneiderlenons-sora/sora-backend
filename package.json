@@ -168,7 +168,9 @@
     "eval:widget-dia": "node evals/widgetDia.eval.js",
     "eval:widget-fase4": "node evals/widgetFase4.eval.js",
     "eval:conteudo-curso": "node evals/conteudoCurso.eval.js",
-    "eval:data-travada": "node evals/dataTravada.eval.js"
+    "eval:data-travada": "node evals/dataTravada.eval.js",
+    "eval:compras-parceladas": "node evals/comprasParceladas.eval.js",
+    "eval:anuidade-fatura-aberta": "node evals/anuidadeFaturaAberta.eval.js"
   },
   "engines": {
     "node": ">=20.0.0"

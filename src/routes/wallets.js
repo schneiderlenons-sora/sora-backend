@@ -729,6 +729,27 @@ router.get('/fatura/status/:phone', auth, async (req, res) => {
   } catch (err) { res.status(500).json({ erro: err.message }); }
 });
 
+// GET /api/wallets/compras-parceladas/:phone?cartao_id=…
+// As compras parceladas EM ABERTO do cartão: o que falta pagar de cada uma e
+// quanto delas cai em cada fatura que vem (pedido do Heraldo, 14/12/2026).
+// Só leitura. A escolha de "em que fatura cai" é a da soma da fatura — ver
+// services/comprasParceladas.js.
+router.get('/compras-parceladas/:phone', auth, async (req, res) => {
+  try {
+    const grupoId = req.authUser?.grupoAtivo;
+    if (!grupoId) return res.status(404).json({ erro: 'Não encontrado' });
+    const cartaoId = req.query.cartao_id;
+    if (!cartaoId) return res.status(400).json({ erro: 'cartao_id obrigatório' });
+    const { data: cartao, error } = await supabase.from('wallets')
+      .select('*').eq('id', cartaoId).eq('grupo_id', grupoId).maybeSingle();
+    if (error) throw error;
+    if (!cartao || cartao.tipo !== 'Crédito') return res.status(404).json({ erro: 'Cartão não encontrado.' });
+    const { comprasParceladasDoCartao } = require('../services/comprasParceladas');
+    const r = await comprasParceladasDoCartao(grupoId, cartao);
+    res.json(r);
+  } catch (err) { res.status(500).json({ erro: err.message }); }
+});
+
 // GET /api/wallets/faturas/:phone?offset=0
 // Faturas de TODOS os cartões do grupo em UMA chamada (o painel fazia N
 // chamadas de /fatura/status, uma por cartão). `offset` navega entre faturas

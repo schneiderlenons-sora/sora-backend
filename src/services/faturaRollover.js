@@ -132,12 +132,44 @@ function separarEmpurradas(linhas, ini, fimExcl, ultimoPostConhecido) {
   return { fica, sai };
 }
 
+const folgaDias = (dia, n) => {
+  const d = new Date(`${dia}T12:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + n);
+  return d.toISOString().slice(0, 10);
+};
+
+/** O ciclo anterior só EMPURRA linhas pra este se já fechou (ver somaFaturaCiclo). */
+function anteriorQueEmpurra(ciclo, cicloAnterior) {
+  return cicloAnterior && cicloAnterior.ini && cicloAnterior.fimExcl <= ciclo.ini
+    && (cicloAnterior.ultimo || cicloAnterior.fim) < hojeSP()
+    ? cicloAnterior
+    : null;
+}
+
+/**
+ * As linhas que formam a fatura de `ciclo`, dentre `linhas` (já lidas do
+ * cartão, cobrindo o ciclo anterior inteiro). É EXATAMENTE a escolha que
+ * `somaFaturaCiclo` soma — exposta pra quem precisa das LINHAS, não do total
+ * (as compras parceladas, services/comprasParceladas.js). Pura.
+ */
+function linhasDoCiclo(linhas, ciclo, cicloAnterior, ultimoPost) {
+  const anterior = anteriorQueEmpurra(ciclo, cicloAnterior);
+  // ⚠️ CICLO QUE AINDA NÃO FECHOU NÃO EMPURRA NINGUÉM. Sem isto a linha saía da
+  // fatura dela e não entrava em nenhuma outra (a seguinte só herda de ciclo
+  // fechado): parcela futura sem post_date sumia quando uma vizinha o trazia.
+  // Medido em 15/12/2026: 27 faturas de 10 cartões, nenhuma já fechada — uma
+  // saía R$ 90,04 no lugar de R$ 1.793,92.
+  const fechou = (ciclo.ultimo || ciclo.fim) < hojeSP();
+  const proprias = separarEmpurradas(linhas, ciclo.ini, ciclo.fimExcl, ultimoPost);
+  const fica = fechou ? proprias.fica : [...proprias.fica, ...proprias.sai];
+  const { sai: herdadas } = anterior
+    ? separarEmpurradas(linhas, anterior.ini, anterior.fimExcl, ultimoPost)
+    : { sai: [] };
+  return [...fica, ...herdadas];
+}
+
 async function somaFaturaCiclo(grupoId, cartaoNome, ciclo, cicloAnterior) {
-  const folga = (dia, n) => {
-    const d = new Date(`${dia}T12:00:00Z`);
-    d.setUTCDate(d.getUTCDate() + n);
-    return d.toISOString().slice(0, 10);
-  };
+  const folga = folgaDias;
   // ⚠️ HERDA DO CICLO ANTERIOR DE VERDADE, NUNCA DE "35 DIAS ATRÁS".
   //
   // Primeira versão disto usava uma janela fixa pra trás, e ela ATRAVESSA dois
@@ -148,10 +180,7 @@ async function somaFaturaCiclo(grupoId, cartaoNome, ciclo, cicloAnterior) {
   // ⚠️ E SÓ CICLO JÁ FECHADO EMPURRA. Ciclo aberto não foi faturado por
   // ninguém, então não tem como ter deixado nada de fora — era o que fazia
   // fatura FUTURA ganhar valor do nada (três cartões, R$ 67,11 e R$ 254,29).
-  const anterior = cicloAnterior && cicloAnterior.ini && cicloAnterior.fimExcl <= ciclo.ini
-    && (cicloAnterior.ultimo || cicloAnterior.fim) < hojeSP()
-    ? cicloAnterior
-    : null;
+  const anterior = anteriorQueEmpurra(ciclo, cicloAnterior);
   const inicioBusca = anterior ? anterior.ini : ciclo.ini;
   // ⚠️ A JANELA ABRE 35 DIAS ANTES, não 8. Além da folga do `dataDaFatura`,
   // ela precisa alcançar o CICLO ANTERIOR INTEIRO — é lá que se descobre qual
@@ -186,16 +215,11 @@ async function somaFaturaCiclo(grupoId, cartaoNome, ciclo, cicloAnterior) {
     ? String(ult[0].of_bill_post_date).slice(0, 10)
     : null;
 
-  // O que é deste ciclo, menos o que o emissor empurrou pra frente…
-  const { fica } = separarEmpurradas(data, ciclo.ini, ciclo.fimExcl, ultimoPost);
-  // …mais o que o ciclo ANTERIOR empurrou pra cá. As duas metades usam a MESMA
-  // função e o MESMO `ultimoPost` de propósito: o que sai de um lado tem de
-  // entrar do outro, senão a linha desaparece das duas faturas.
-  const { sai: herdadas } = anterior
-    ? separarEmpurradas(data, anterior.ini, anterior.fimExcl, ultimoPost)
-    : { sai: [] };
-
-  return somarFatura([...fica, ...herdadas]);
+  // O que é deste ciclo, menos o que o emissor empurrou pra frente, mais o
+  // que o ciclo ANTERIOR empurrou pra cá (`linhasDoCiclo`). As duas metades
+  // usam a MESMA função e o MESMO `ultimoPost` de propósito: o que sai de um
+  // lado tem de entrar do outro, senão a linha desaparece das duas faturas.
+  return somarFatura(linhasDoCiclo(data, ciclo, cicloAnterior, ultimoPost));
 }
 
 async function pagoDaFatura(cartaoId, ym) {
@@ -537,3 +561,7 @@ module.exports.pagamentosDaFatura = pagamentosDaFatura;
 module.exports.quitadaDepoisDoFechamento = quitadaDepoisDoFechamento;
 // Exposto pra eval: a regra de "o emissor empurrou esta linha pra fatura seguinte".
 module.exports.separarEmpurradas = separarEmpurradas;
+// As LINHAS da fatura (a mesma escolha da soma) — usado pelas compras parceladas.
+module.exports.linhasDoCiclo = linhasDoCiclo;
+module.exports.folgaDias = folgaDias;
+module.exports.anteriorQueEmpurra = anteriorQueEmpurra;

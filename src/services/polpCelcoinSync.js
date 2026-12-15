@@ -28,6 +28,7 @@
 const crypto   = require('crypto');
 const supabase = require('../db/supabase');
 const celcoin  = require('./polpCelcoin');
+const { ehAnuidadeDoCartao } = require('./anuidade');
 const {
   normalizarMoeda, MOEDAS, moedaBaseDoGrupo, taxasParaBase, taxaEntre, camposTransacao, totalDeSaldosNaBase,
   formatar,
@@ -1669,7 +1670,10 @@ function normalizeTxCartao(tx, hoje) {
   // trilho Pluggy faz), deslocar de novo dobraria o salto.
   let data = dataCompra;
   let redistribuida = false;
-  if (p && p.n > 1 && !jaEraFutura) {
+  // ⚠️ ANUIDADE fica na data em que veio: o banco cobra uma por mês, com a data
+  // do próprio mês (ver services/anuidade.js).
+  const cobrancaMensal = !!(p && p.n > 1 && ehAnuidadeDoCartao(descricao, tx.fee_type));
+  if (p && p.n > 1 && !jaEraFutura && !cobrancaMensal) {
     const d = dataDaParcela(dataCompra, p.n);
     if (d) { data = d; redistribuida = true; }
   }
@@ -1788,6 +1792,8 @@ function normalizeTxCartao(tx, hoje) {
     pago: !(ymd(data) && ymd(data) > hoje),
     // Quem consome: a reconciliação do histórico (ver reconciliarParcelas).
     redistribuida,
+    // Anuidade: a reconciliação devolve pra data certa a que foi deslocada antes.
+    cobrancaMensal,
     parcelaNum: p ? p.n : null,
     parcelaTotal: p ? p.total : null,
     parcelaGrupo: p && !ehTransferencia
@@ -2637,7 +2643,8 @@ async function reconciliarParcelas(grupoId, normalizadas) {
   let corrigidas = 0;
   // Só parcela que o sync DESLOCOU (2ª em diante). A 1ª fica na data da compra
   // e não tem o que reconciliar.
-  const linhas = (normalizadas || []).filter((t) => t && t.redistribuida && t.externalId && t.data);
+  // A anuidade entra porque, até 15/12/2026, também era deslocada.
+  const linhas = (normalizadas || []).filter((t) => t && (t.redistribuida || t.cobrancaMensal) && t.externalId && t.data);
   if (!linhas.length) return 0;
   let mapa;
   try {
