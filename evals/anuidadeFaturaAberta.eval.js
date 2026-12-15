@@ -35,6 +35,29 @@ const eq = (a, b, m) => ok(JSON.stringify(a) === JSON.stringify(b), `${m} (esper
   eq(projetar([plano('ANUIDADE DIFERENCIADA', '2026-10-05'), plano('ANUIDADE DIFERENCIADA', '2026-11-05')], cartao, '2026-12-15').length, 0, 'anuidade não é projetada');
   ok(projetar([plano('LOJA X', '2026-10-05')], cartao, '2026-12-15').length >= 9, 'compra parcelada segue projetada');
 
+  // O sync DEVOLVE ao mês certo a anuidade que já tinha sido deslocada — e só ela.
+  {
+    const db = require('path').resolve(__dirname, '../src/db/supabase.js'), sy = require('path').resolve(__dirname, '../src/services/polpCelcoinSync.js');
+    const linhas = [
+      { id: 'anu', of_tx_id: 'A', grupo_id: 'G', data: '2027-05-05', pago: false, data_travada: false, categoria: 'Minha categoria' },
+      { id: 'loja', of_tx_id: 'L', grupo_id: 'G', data: '2027-05-05', pago: false, data_travada: false },
+      { id: 'trav', of_tx_id: 'T', grupo_id: 'G', data: '2026-11-20', pago: true, data_travada: true },
+    ];
+    const from = () => { const fl = []; let patch = null; const api = {
+      select: () => api, update: (p) => { patch = p; return api; }, is: () => api,
+      eq: (c, v) => { fl.push((r) => r[c] === v); return api; }, in: (c, v) => { fl.push((r) => v.includes(r[c])); return api; },
+      then: (r, e) => { const x = linhas.filter((l) => fl.every((g) => g(l))); if (patch) x.forEach((l) => Object.assign(l, patch)); return Promise.resolve({ data: x.map((l) => ({ ...l })), error: null }).then(r, e); } }; return api; };
+    const antes = [require.cache[db], require.cache[sy]];
+    require.cache[db] = { id: db, filename: db, loaded: true, exports: { from } }; delete require.cache[sy];
+    const S2 = require(sy);
+    const lote = [tx({ id: 'A' }), tx({ id: 'L', transaction_name: 'LOJA X' }), tx({ id: 'T' })].map((t) => S2.normalizeTxCartao(t, '2026-12-15'));
+    eq(await S2.reconciliarParcelas('G', lote), 1, 'só uma linha muda');
+    eq([linhas[0].data.slice(0, 10), linhas[0].pago, linhas[0].categoria], ['2026-10-05', true, 'Minha categoria'], 'anuidade volta pro mês cobrado, com a categoria da pessoa');
+    eq([linhas[1].data, linhas[2].data], ['2027-05-05', '2026-11-20'], 'compra parcelada e data corrigida à mão ficam como estão');
+    eq(await S2.reconciliarParcelas('G', lote), 0, 'rodar de novo não muda nada');
+    [require.cache[db], require.cache[sy]] = antes; if (!antes[0]) delete require.cache[db];
+  }
+
   // ── 2. ciclo aberto não empurra (datas relativas a hoje) ──
   const hoje = hojeSP();
   const prox = competenciaVizinha(cartao, competenciaAtual(cartao, hoje), 2);
