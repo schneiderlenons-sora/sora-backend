@@ -39,6 +39,20 @@ const U = 'u1', hoje = '2026-12-12', o = { hoje };
   B.T.tarefa_anexos.push({ id: '1', user_id: U, subtarefa_id: A1, pronto: true }, { id: '2', user_id: U, tarefa_id: 't', pronto: true }, { id: '3', user_id: U, tarefa_id: 't', pronto: false });
   const l = await S.listar(B, U);
   ok('lista com os arquivos contados', l.liberado && l.itens.find((s) => s.id === A1).anexos === 1 && l.anexos_tarefas.t === 1, l);
+  // ── De qual compromisso é (a lista de Tarefas mostra) ──
+  {
+    const bc = () => ({
+      subtarefas: [{ id: 'a', user_id: U, compromisso_id: 'c1', titulo: 'Levar RG' }, { id: 'b', user_id: U, tarefa_id: 't', titulo: 'x' }, { id: 'c', user_id: U, compromisso_id: 'c1', titulo: 'Ligar' }],
+      compromissos: [{ id: 'c1', user_id: U, titulo: 'Consulta', data: '2026-12-20' }, { id: 'sem', user_id: U, titulo: 'sem subtarefa', data: '2026-12-20' }, { id: 'c2', user_id: 'u2', titulo: 'de outra pessoa', data: '2026-12-20' }],
+    });
+    const e1 = await S.listar(banco(bc()), U);
+    ok('traz só os compromissos com subtarefa', Object.keys(e1.eventos).join() === 'c1' && e1.eventos.c1.titulo === 'Consulta' && e1.itens.length === 3, e1.eventos);
+    const alheio = bc(); alheio.subtarefas.push({ id: 'z', user_id: U, compromisso_id: 'c2', titulo: 'torta' });
+    ok('compromisso de outra pessoa nunca vem', !(await S.listar(banco(alheio), U)).eventos.c2);
+    ok('sem Agenda no plano: não vem', Object.keys((await S.listar(banco(bc()), U, { comAgenda: false })).eventos).length === 0);
+    const caiu = await S.listar(banco(bc(), { falhaEm: 'compromissos' }), U);
+    ok('compromissos falharam: as subtarefas continuam', caiu.liberado === true && caiu.itens.length === 3 && Object.keys(caiu.eventos).length === 0, caiu);
+  }
   ok('apaga', (await S.apagar(B, U, A1)).ok && !B.T.subtarefas.some((s) => s.id === A1));
   for (const t of ['subtarefas', 'tarefa_anexos']) ok(`sem a 223 (${t}) a tela esconde`, (await S.listar(banco({}, { falhaEm: t }), U)).liberado === false);
 

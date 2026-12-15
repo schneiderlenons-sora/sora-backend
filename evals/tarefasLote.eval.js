@@ -85,6 +85,35 @@ const dia = (db, n) => { const t = db.T.tarefas.find((x) => x.id === id(n)); ret
   const des = (c) => erro(desfazer(db, 'A', c));
   for (const [c, m] of [[undefined, 'vazio'], [{ para: '2026-12-20' }, 'sem itens'], [{ para: '2026-12-20', itens: [null] }, 'item nulo'], [{ para: 'x', itens: [{ id: id(1), de: null }] }, 'dia inválido'], [{ para: '2026-12-20', itens: [{ id: id(1), de: '2026-02-31' }] }, 'prazo anterior inválido']]) eq((await des(c))?.[0], 400, `desfazer ${m}`);
 
+  // ── Tarefas de um compromisso (tabela `subtarefas`) junto com as outras ──
+  const subs = () => ([
+    { id: id(21), user_id: 'A', compromisso_id: 'c', titulo: 's1', concluida: false, data: '2026-12-05', hora: '08:00', observacao: 'obs' },
+    { id: id(22), user_id: 'A', compromisso_id: 'c', titulo: 's2', concluida: false, data: null, hora: null },
+    { id: id(23), user_id: 'A', compromisso_id: 'c', titulo: 'feita', concluida: true, data: '2026-12-05' },
+    { id: id(24), user_id: 'B', compromisso_id: 'x', titulo: 'alheia', concluida: false, data: '2026-12-05' },
+    { id: id(25), user_id: 'A', compromisso_id: 'c', titulo: 'já lá', concluida: false, data: '2026-12-20' },
+  ]);
+  const diaSub = (b, n) => b.T.subtarefas.find((x) => x.id === id(n)).data;
+  db = banco({ tarefas: base(), subtarefas: subs() });
+  r = await reagendar(db, 'A', { ids: [id(1)], subtarefas: [21, 22, 23, 24, 25].map(id), data: '2026-12-20' }, ctx);
+  eq(r.mudadas, [{ id: id(1), de: '2026-12-01T00:00:00+00:00' }, { id: id(21), de: '2026-12-05', sub: true }, { id: id(22), de: null, sub: true }], 'as duas tabelas, e a marca de qual é qual');
+  eq([r.iguais, r.ignoradas, r.faltaram], [1, 2, 0], 'iguais e ignoradas somam as duas');
+  eq([21, 22, 23, 24].map((n) => diaSub(db, n)), ['2026-12-20', '2026-12-20', '2026-12-05', '2026-12-05'], 'feita e de outra pessoa intactas');
+  eq([db.T.subtarefas[0].hora, db.T.subtarefas[0].observacao, db.T.subtarefas[0].data_vencimento], ['08:00', 'obs', undefined], 'só o dia da subtarefa muda');
+  db.T.subtarefas[1].hora = '10:00';
+  d = await desfazer(db, 'A', { para: '2026-12-20', itens: r.mudadas });
+  eq([d.voltaram.length, d.mantidas], [3, 0], 'desfaz nas duas tabelas');
+  eq([diaSub(db, 21), db.T.subtarefas[0].hora, diaSub(db, 22), db.T.subtarefas[1].hora, diaSub(db, 25)], ['2026-12-05', '08:00', null, null, '2026-12-20'], 'sem dia fica sem horário; a que já estava lá fica');
+  db = banco({ tarefas: base(), subtarefas: subs() });
+  r = await reagendar(db, 'A', { subtarefas: [id(21)], data: '2026-12-20' }, ctx);
+  eq([r.mudadas.length, r.ignoradas], [1, 0], 'só de compromisso');
+  eq((await desfazer(db, 'B', { para: '2026-12-20', itens: r.mudadas })).voltaram.length, 0, 'outra pessoa não desfaz');
+  eq((await desfazer(db, 'A', { para: '2026-12-20', itens: [{ id: id(21), de: '2026-12-05' }] })).voltaram.length, 0, 'sem a marca, não toca na subtarefa');
+  eq((await erro(reagendar(db, 'A', { ids: [], subtarefas: 'x', data: '2026-12-20' }, ctx)))[0], 400, 'subtarefas não é lista');
+  eq((await erro(reagendar(db, 'A', { ids: Array.from({ length: MAX_IDS }, (_, i) => id(i)), subtarefas: [id(900)], data: '2026-12-20' }, ctx)))[0], 400, 'o limite vale para a soma');
+  db = banco({ tarefas: base(), subtarefas: subs() }, { falhaEm: 'subtarefas' });
+  eq([(await erro(reagendar(db, 'A', { ids: [id(1)], subtarefas: [id(21)], data: '2026-12-20' }, ctx)))[0], dia(db, 1)], [500, '2026-12-01'], 'falhou a leitura de uma: nada muda na outra');
+
   // ── Muitas, e falha do banco ──────────────────────────────────────────
   const muitas = () => Array.from({ length: 250 }, (_, i) => ({ id: id(i + 1), user_id: 'A', concluida: false, data_vencimento: somaDias('2026-03-01', i) }));
   db = banco({ tarefas: muitas() });

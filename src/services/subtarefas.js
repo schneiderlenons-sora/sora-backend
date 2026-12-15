@@ -58,18 +58,36 @@ function limpar(corpo, { atual = null, hoje }) {
   return c;
 }
 
-/** Tudo da pessoa. Sem a 223: `liberado: false` e a tela esconde a parte nova. */
-async function listar(db, u) {
+/**
+ * Tudo da pessoa. Sem a 223: `liberado: false` e a tela esconde a parte nova.
+ * `eventos` = os compromissos que têm subtarefa, para a tela de Tarefas mostrar
+ * essas também e dizer de qual evento são. Quem não tem Agenda recebe vazio.
+ */
+async function listar(db, u, { comAgenda = true } = {}) {
   try {
     const [itens, n] = await Promise.all([
       lerTudo(() => db.from('subtarefas').select(COLS).eq('user_id', u)),
       anexos.contar(db, u),
     ]);
-    return { liberado: true, itens: ordenar(itens).map((s) => ({ ...s, anexos: n.subtarefas[s.id] || 0 })), anexos_tarefas: n.tarefas };
+    const eventos = comAgenda ? await eventosDe(db, u, itens) : {};
+    return { liberado: true, itens: ordenar(itens).map((s) => ({ ...s, anexos: n.subtarefas[s.id] || 0 })), anexos_tarefas: n.tarefas, eventos };
   } catch (e) {
-    if (anexos.faltaTabela(e)) return { liberado: false, itens: [], anexos_tarefas: {} };
+    if (anexos.faltaTabela(e)) return { liberado: false, itens: [], anexos_tarefas: {}, eventos: {} };
     throw e;
   }
+}
+
+/** { id: compromisso }. Se a leitura falhar, a lista sai como antes, sem eles. */
+async function eventosDe(db, u, itens) {
+  const ids = [...new Set(itens.map((s) => s.compromisso_id).filter(Boolean))];
+  const r = {};
+  for (let i = 0; i < ids.length; i += 100) {
+    const { data, error } = await db.from('compromissos').select('id, titulo, cor, data, data_fim, intervalo_dias, hora')
+      .eq('user_id', u).in('id', ids.slice(i, i + 100));
+    if (error) { console.error('[subtarefas] compromissos:', error.message); return {}; }
+    for (const c of data || []) r[c.id] = c;
+  }
+  return r;
 }
 const ordenar = (l) => [...l].sort((a, b) => (a.ordem || 0) - (b.ordem || 0) || String(a.created_at).localeCompare(String(b.created_at)));
 

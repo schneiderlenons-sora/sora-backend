@@ -534,7 +534,7 @@ const rotaSub = (fn) => async (req, res) => {
 };
 // No modo manual (grátis) a Agenda não existe: só subtarefa de tarefa.
 const semAgenda = (req) => req.userRow.plano === 'gratis' && req.body && req.body.compromisso_id;
-router.get('/subtarefas/:phone', auth, requireGrow, rotaSub((u) => subtarefas.listar(supabase, u)));
+router.get('/subtarefas/:phone', auth, requireGrow, rotaSub((u, q) => subtarefas.listar(supabase, u, { comAgenda: q.userRow.plano !== 'gratis' })));
 router.post('/subtarefas', auth, requireGrow, rotaSub((u, q) => {
   if (semAgenda(q)) throw new subtarefas.ErroSubtarefa('A Agenda está disponível a partir do plano Básico.', 403);
   return subtarefas.criar(supabase, u, q.body, { hoje: hojeDeSP() });
