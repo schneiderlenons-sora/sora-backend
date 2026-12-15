@@ -1,6 +1,7 @@
 const supabase = require('../db/supabase');
 const { casar, JANELA_DIAS } = require('./casarPrevisao');
 const { venceHoje } = require('./frequenciaRecorrencia');
+const { alvoDa, cobrancasProvaveis, ANTES, DEPOIS, FOLGA_COM_NOME } = require('./cobrancaDoPrevisto');
 
 // =============================================================================
 // BAIXA DE PREVISÃO — a parte que toca o banco de dados.
@@ -100,6 +101,40 @@ async function sugerirBaixas(grupoId, de, ate, quitacoes = [], ajustes = []) {
   return casar(previsoes, txs || []);
 }
 
+/**
+ * As cobranças do banco que JÁ chegaram e parecem pagar esta ocorrência.
+ *
+ * É a pergunta "Foi esta?" antes do "marcar como paga": sem ela, a baixa criava
+ * um segundo gasto ao lado da cobrança real (relato do dono, 15/12/2026).
+ * ⚠️ TOLERANTE: falhou a leitura → lista vazia, e a baixa segue como sempre foi.
+ */
+async function buscarCobrancas(grupoId, rec, competencia, valor) {
+  try {
+    const base = alvoDa(rec, competencia, valor, []);
+    if (!base.vencimento || !(base.valor > 0)) return [];
+    const dia = (n) => {
+      const d = new Date(`${base.vencimento}T12:00:00Z`); d.setUTCDate(d.getUTCDate() + n);
+      return d.toISOString().slice(0, 10);
+    };
+    const folga = Math.max(1, base.valor * FOLGA_COM_NOME);
+    const { data: txs, error } = await supabase.from('transacoes')
+      .select('id, data, valor, tipo, carteira_nome, of_tx_id, recorrencia_id, observacao, categoria, pago, transferencia, ignorar_em')
+      .eq('grupo_id', grupoId).eq('tipo', rec.tipo)
+      .not('of_tx_id', 'is', null).is('recorrencia_id', null)
+      .gte('data', dia(-ANTES)).lte('data', `${dia(DEPOIS)}T23:59:59`)
+      .gte('valor', base.valor - folga - 0.01).lte('valor', base.valor + folga + 0.01)
+      .limit(1000);
+    if (error) { console.warn('[cobrancas] leitura falhou:', error.message); return []; }
+    if (!txs || !txs.length) return [];
+    const { data: recs } = await supabase.from('recorrencias')
+      .select('id, descricao, ativa').eq('grupo_id', grupoId);
+    return cobrancasProvaveis(alvoDa(rec, competencia, valor, recs || []), txs).map((t) => ({
+      id: t.id, data: t.data, valor: t.valor, tipo: t.tipo, observacao: t.observacao,
+      categoria: t.categoria, carteira_nome: t.carteira_nome, motivo: t.motivo,
+    }));
+  } catch (e) { console.warn('[cobrancas] falhou:', e.message); return []; }
+}
+
 /** As ocorrências já resolvidas — pra não sugerir baixa do que já foi baixado. */
 async function jaResolvidas(grupoId, de, ate) {
   const [tx, aj] = await Promise.all([
@@ -164,4 +199,4 @@ async function aplicarBaixaAutomatica(grupoId, userId) {
   }
 }
 
-module.exports = { previsoesAbertas, sugerirBaixas, jaResolvidas, aplicarBaixaAutomatica, COLUNAS_RECORRENCIA };
+module.exports = { buscarCobrancas, previsoesAbertas, sugerirBaixas, jaResolvidas, aplicarBaixaAutomatica, COLUNAS_RECORRENCIA };

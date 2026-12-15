@@ -24,6 +24,7 @@ const supabase = require('../db/supabase');
 const { ehPagamentoFatura } = require('./categorizar');
 const { hojeSP } = require('./cicloFatura');
 const { moedaBaseDoGrupo, normalizarMoeda } = require('./moeda');
+const { buscarCobrancas } = require('./baixaPrevisao');
 
 // Mesma comparação do `ilike('nome', …)` do PUT (sem curinga): só caixa. Casar
 // por acento aqui e não lá faria a baixa debitar uma conta que o "Ainda não
@@ -146,9 +147,17 @@ async function vincularTransacao(p) {
 
   // A ocorrência já foi resolvida por outra linha (outro toque, a baixa
   // automática): amarrar mais uma faria as duas contarem como o mesmo pagamento.
-  const { data: outra } = await supabase.from('transacoes')
-    .select('id').eq('grupo_id', grupoId).eq('recorrencia_id', rec.id).eq('competencia', competencia).limit(1);
-  if (outra && outra.length) return { status: 200, body: { ok: true, id: outra[0].id, jaQuitada: true } };
+  //
+  // ⚠️ MENOS A PREVISÃO PENDENTE lançada pela própria Sora (modo "prever" ou o
+  // "Ainda não paguei"): ela não é pagamento, é a espera por este. Tratá-la como
+  // "já quitada" respondia ok sem amarrar nada, e a conta seguia em aberto com a
+  // cobrança solta ao lado. Agora ela sai depois que a cobrança assume o lugar.
+  const { data: outras, error: errOutras } = await supabase.from('transacoes')
+    .select('*').eq('grupo_id', grupoId).eq('recorrencia_id', rec.id).eq('competencia', competencia);
+  if (errOutras) return { status: 500, body: { erro: errOutras.message } };
+  const soPrevisao = (t) => t.pago === false && !t.of_tx_id && !t.pluggy_tx_id && !t.dividida_com;
+  const resolvida = (outras || []).find((t) => !soPrevisao(t));
+  if (resolvida) return { status: 200, body: { ok: true, id: resolvida.id, jaQuitada: true } };
 
   // `is('recorrencia_id', null)` é a trava de corrida, igual à da baixa automática.
   const { data: amarradas, error } = await supabase.from('transacoes')
@@ -157,13 +166,21 @@ async function vincularTransacao(p) {
     .select('id');
   if (error) return { status: 500, body: { erro: error.message } };
   if (!amarradas || !amarradas.length) return { status: 409, body: { erro: 'transacao_ja_vinculada' } };
+  // Só DEPOIS de amarrar. Os filtros são a trava: pendente e sem vínculo com o
+  // banco nunca debitou saldo, então apagar não devolve nada a conta nenhuma.
+  for (const p0 of outras || []) {
+    const { error: errDel } = await supabase.from('transacoes').delete()
+      .eq('id', p0.id).eq('grupo_id', grupoId).eq('pago', false).is('of_tx_id', null);
+    if (errDel) console.warn('[quitacao] previsão pendente não saiu:', errDel.message);
+  }
   await limparAjuste(rec.id, competencia);
   return { status: 200, body: { ok: true, id: tx.id, vinculada: true } };
 }
 
 /**
  * Dá baixa numa ocorrência. Devolve `{ status, body }` pra rota responder.
- * @param {{ grupoId, userId, rec, competencia, data?, valor?, carteira_nome?, transacao_id?, hoje? }} p
+ * @param {{ grupoId, userId, rec, competencia, data?, valor?, carteira_nome?, transacao_id?, hoje?, conferir? }} p
+ *   `conferir`: antes de criar, pergunta se a cobrança já não chegou do banco (409).
  */
 async function quitarOcorrencia(p) {
   if (p.transacao_id) return vincularTransacao(p);
@@ -176,6 +193,25 @@ async function quitarOcorrencia(p) {
   const valorFinal = Number(p.valor) > 0 ? Number(p.valor) : Number(rec.valor);
 
   const { data: wallets } = await supabase.from('wallets').select('*').eq('grupo_id', grupoId);
+
+  // ── A COBRANÇA JÁ CHEGOU? ────────────────────────────────────────────────
+  // ⚠️ SÓ COM `conferir`: a tela que sabe perguntar manda a marca. Sem ela (app
+  // aberto antes do deploy, "não foi nenhuma destas") a baixa é a de sempre.
+  if (p.conferir === true && (wallets || []).some((w) => w.of_conta_id)) {
+    const { data: jaTem } = await supabase.from('transacoes').select('id, pago, of_tx_id')
+      .eq('grupo_id', grupoId).eq('recorrencia_id', rec.id).eq('competencia', competencia);
+    // Já paga: não há o que perguntar, a idempotência logo abaixo responde.
+    if (!(jaTem || []).some((t) => t.pago || t.of_tx_id)) {
+      const candidatas = await buscarCobrancas(grupoId, rec, competencia, valorFinal);
+      if (candidatas.length) {
+        return { status: 409, body: {
+          codigo: 'cobranca_ja_chegou',
+          erro: 'O banco já trouxe uma cobrança que parece ser desta conta. Confira antes de marcar, para não contar duas vezes.',
+          candidatas,
+        } };
+      }
+    }
+  }
   const base = await moedaBaseDoGrupo(grupoId);
 
   // ── DE ONDE SAIU O DINHEIRO (pedido do dono, nov/2026) ───────────────────

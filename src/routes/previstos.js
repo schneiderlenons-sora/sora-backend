@@ -36,7 +36,7 @@ const DIA         = /^\d{4}-\d{2}-\d{2}$/;
 // ⚠️ As funcoes que tocam o banco moram em `services/baixaPrevisao.js` — as
 // MESMAS que o sync do Open Finance usa pra baixa automatica. Duas copias
 // fariam a tela sugerir uma coisa e o sync quitar outra.
-const { sugerirBaixas } = require('../services/baixaPrevisao');
+const { sugerirBaixas, buscarCobrancas } = require('../services/baixaPrevisao');
 const { quitarOcorrencia } = require('../services/quitacao');
 
 /**
@@ -114,6 +114,23 @@ router.get('/ocorrencias/:phone', auth, async (req, res) => {
 });
 
 /**
+ * GET /api/previstos/cobrancas/:phone?recorrencia_id=&competencia=&valor=
+ * As cobranças do banco que parecem pagar esta ocorrência — o "Parece que foi
+ * esta" do seletor. Sempre 200 com lista: falha aqui só esconde a sugestão.
+ */
+router.get('/cobrancas/:phone', auth, async (req, res) => {
+  try {
+    const { grupoId } = await contexto(req);
+    const { recorrencia_id, competencia, valor } = req.query;
+    if (!grupoId || !recorrencia_id || !COMPETENCIA.test(competencia || '')) return res.json({ candidatas: [] });
+    const { data: rec } = await supabase.from('recorrencias')
+      .select('*').eq('id', recorrencia_id).eq('grupo_id', grupoId).maybeSingle();
+    if (!rec) return res.json({ candidatas: [] });
+    res.json({ candidatas: await buscarCobrancas(grupoId, rec, competencia, Number(valor) || null) });
+  } catch { res.json({ candidatas: [] }); }
+});
+
+/**
  * POST /api/previstos/quitar — "paguei esta conta".
  *
  * Cria a transação REAL já amarrada à ocorrência. É o vínculo que impede a
@@ -126,7 +143,7 @@ router.post('/quitar', auth, exigirPermissao('admin', 'escrita'), async (req, re
     const { grupoId, userId } = await contexto(req);
     if (!grupoId) return res.status(400).json({ erro: 'sem grupo ativo' });
 
-    const { recorrencia_id, competencia, data, valor, carteira_nome, transacao_id, sem_conta } = req.body || {};
+    const { recorrencia_id, competencia, data, valor, carteira_nome, transacao_id, sem_conta, conferir } = req.body || {};
     if (!recorrencia_id || !COMPETENCIA.test(competencia || '')) {
       return res.status(400).json({ erro: 'recorrencia_id e competencia (YYYY-MM) sao obrigatorios' });
     }
@@ -140,7 +157,7 @@ router.post('/quitar', auth, exigirPermissao('admin', 'escrita'), async (req, re
     // tudo em services/quitacao.js (travado em eval:quitacao).
     // `sem_conta`: registra o pagamento sem descontar de conta nenhuma (quem
     // não tem Open Finance e pagou por fora). Ver services/quitacao.js.
-    const r = await quitarOcorrencia({ grupoId, userId, rec, competencia, data, valor, carteira_nome, transacao_id, sem_conta: sem_conta === true });
+    const r = await quitarOcorrencia({ grupoId, userId, rec, competencia, data, valor, carteira_nome, transacao_id, sem_conta: sem_conta === true, conferir: conferir === true });
     res.status(r.status).json(r.body);
   } catch (err) { res.status(500).json({ erro: err.message }); }
 });

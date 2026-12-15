@@ -136,8 +136,44 @@ router.get('/duplicadas/:phone', auth, async (req, res) => {
 //   2. só cobranças do banco na janela DELES e com o valor DELES.
 // ⚠️ Sempre 200 com lista: falha aqui só esconde uma sugestão, e um erro
 // derrubaria a aba de transações por causa de um extra.
+// Baixa feita à mão ("marcar como paga") × cobrança que chegou DEPOIS com outro
+// valor ou outro dia — a prova do Watson (mesmo valor, ≤1 dia) não alcança
+// (Claude 110 × 113,85). ⚠️ Só sugestão, uma a uma: sai com `aproximado` e fica
+// FORA do "juntar todas", que chama só a `paresConciliaveisDoGrupo`.
+async function paresDeBaixaDoGrupo(grupoId, contasDoBanco, jaPares) {
+  if (!contasDoBanco.size) return [];
+  const { hojeSP } = require('../services/cicloFatura');
+  const { paresDeBaixa, ANTES } = require('../services/cobrancaDoPrevisto');
+  const somaDias = (ymd, n) => {
+    const d = new Date(`${ymd}T12:00:00Z`); d.setUTCDate(d.getUTCDate() + n);
+    return d.toISOString().slice(0, 10);
+  };
+  const desde = somaDias(hojeSP(), -92);
+  const COLS = 'id, grupo_id, valor, tipo, observacao, categoria, carteira_nome, data, pago, of_tx_id, pluggy_tx_id, recorrencia_id, competencia, transferencia, ignorar_em';
+  const { data: todas, error } = await supabase.from('transacoes').select(COLS)
+    .eq('grupo_id', grupoId).eq('pago', true).is('of_tx_id', null).not('recorrencia_id', 'is', null)
+    .gte('data', desde).limit(300);
+  // Conta do banco, ou sem conta nenhuma: nos dois a baixa não debitou saldo.
+  // Em conta manual ela debitou, e apagar a cópia deixaria o saldo errado.
+  const usados = new Set(jaPares.flatMap((p) => [p.previsto.id, p.banco.id]));
+  const baixas = error ? [] : (todas || []).filter((t) => !usados.has(t.id)
+    && (!t.carteira_nome || contasDoBanco.has(`${grupoId}|${t.carteira_nome}`)));
+  if (!baixas.length) return [];
+
+  const valores = baixas.map((b) => Number(b.valor)).filter((v) => v > 0);
+  const [{ data: cobs }, { data: recs }] = await Promise.all([
+    supabase.from('transacoes').select(COLS)
+      .eq('grupo_id', grupoId).not('of_tx_id', 'is', null).is('recorrencia_id', null)
+      .gte('data', somaDias(desde, -ANTES - 31))
+      .gte('valor', Math.min(...valores) * 0.6 - 1).lte('valor', Math.max(...valores) * 1.4 + 1)
+      .order('data', { ascending: false }).limit(1000),
+    supabase.from('recorrencias').select('id, descricao, categoria, tipo, valor, dia_vencimento, frequencia, ativa').eq('grupo_id', grupoId),
+  ]);
+  return paresDeBaixa(baixas, (cobs || []).filter((c) => !usados.has(c.id)), recs || [])
+    .map((p) => ({ ...p, aproximado: true }));
+}
+
 async function paresConciliaveisDoGrupo(grupoId) {
-  const VAZIO = { pares: [], contasDoBanco: new Set() };
   const { hojeSP } = require('../services/cicloFatura');
   const somaDias = (ymd, n) => {
     const d = new Date(`${ymd}T12:00:00Z`); d.setUTCDate(d.getUTCDate() + n);
@@ -153,6 +189,7 @@ async function paresConciliaveisDoGrupo(grupoId) {
     .eq('grupo_id', grupoId).not('of_conta_id', 'is', null);
   const nomesBanco = (wBanco || []).map((w) => w.nome).filter(Boolean);
   const contasDoBanco = new Set(nomesBanco.map((n) => `${grupoId}|${n}`));
+  const VAZIO = { pares: [], contasDoBanco };
 
   // Previsto no FUTURO não tem cobrança ainda; mais de 120 dias atrás já
   // deixou de ser "previsto" na cabeça de qualquer um.
@@ -204,13 +241,16 @@ router.get('/conciliaveis/:phone', auth, async (req, res) => {
   try {
     const user = usuarioReq(req);
     if (!user?.grupo_ativo) return res.json({ pares: [] });
-    const { pares } = await paresConciliaveisDoGrupo(user.grupo_ativo);
+    const { pares: iguais, contasDoBanco } = await paresConciliaveisDoGrupo(user.grupo_ativo);
+    const deBaixa = await paresDeBaixaDoGrupo(user.grupo_ativo, contasDoBanco, iguais)
+      .catch((e) => { console.error('[conciliaveis] baixas:', e.message); return []; });
+    const pares = [...iguais, ...deBaixa];
     const { cabeNoLote } = require('../services/fusaoDuplicada');
     const enxuto = (t) => ({
       id: t.id, valor: t.valor, tipo: t.tipo, observacao: t.observacao,
       categoria: t.categoria, carteira_nome: t.carteira_nome, data: t.data, pago: t.pago,
     });
-    res.json({ pares: pares.map((p) => ({ previsto: enxuto(p.previsto), banco: enxuto(p.banco), lote: cabeNoLote(p) })) });
+    res.json({ pares: pares.map((p) => ({ previsto: enxuto(p.previsto), banco: enxuto(p.banco), lote: !p.aproximado && cabeNoLote(p), ...(p.aproximado ? { aproximado: true } : {}) })) });
   } catch (err) {
     console.error('[conciliaveis] falhou:', err.message);
     res.json({ pares: [] });
@@ -1449,6 +1489,10 @@ router.post('/fundir', auth, exigirPermissao('admin', 'escrita'), async (req, re
         .eq('grupo_id', req.grupoId).eq('nome', manual.carteira_nome).maybeSingle();
       contaDoBanco = !!(w && w.of_conta_id);
     }
+    // Baixa de conta fixa SEM conta ("marcar como paga" que não disse de onde
+    // saiu): nunca debitou saldo nenhum, então vale a mesma permissão.
+    const { ehBaixaManual, baixaCombina } = require('../services/cobrancaDoPrevisto');
+    if (manual && !manual.carteira_nome && ehBaixaManual(manual)) contaDoBanco = true;
     const plano = planoFusao(a, b, { contaDoBanco });
     // ⚠️ O cliente diz quem quer manter, mas QUEM FICA é sempre a linha do banco
     // (ver o cabeçalho de fusaoDuplicada.js). Se o pedido inverte isso, recusa —
@@ -1462,12 +1506,27 @@ router.post('/fundir', auth, exigirPermissao('admin', 'escrita'), async (req, re
     // funde (o painel só oferece em par confirmado, mas o backend reconfere).
     const { ehDuplicata } = require('../services/duplicadas');
     if (!ehDuplicata(plano.banco, plano.previsto)) {
-      return res.status(409).json({ erro: 'Estas duas não batem como a mesma cobrança.' });
+      // Ou a baixa de uma conta fixa cuja cobrança chegou com outro valor/dia:
+      // a MESMA régua que ofereceu o par, refeita aqui.
+      let ok = false;
+      if (ehBaixaManual(plano.previsto)) {
+        const { data: recs } = await supabase.from('recorrencias')
+          .select('id, descricao, categoria, tipo, valor, dia_vencimento, frequencia, ativa').eq('grupo_id', req.grupoId);
+        ok = !!baixaCombina(plano.previsto, plano.banco, recs || []);
+      }
+      if (!ok) return res.status(409).json({ erro: 'Estas duas não batem como a mesma cobrança.' });
     }
 
     // Herda o rótulo do usuário na linha do banco (só quando pedido).
-    if (herdar_rotulo) {
-      const patch = rotuloHerdado(plano.previsto);
+    // ⚠️ O VÍNCULO COM A CONTA FIXA passa SEMPRE, com ou sem o nome: sem ele a
+    // conta do mês voltaria a aparecer em aberto depois de juntar.
+    {
+      const tudo = rotuloHerdado(plano.previsto);
+      const patch = herdar_rotulo ? tudo : {};
+      if (!herdar_rotulo && !plano.banco.recorrencia_id && tudo.recorrencia_id) {
+        patch.recorrencia_id = tudo.recorrencia_id;
+        if (tudo.competencia) patch.competencia = tudo.competencia;
+      }
       if (Object.keys(patch).length) {
         const { error } = await supabase.from('transacoes').update(patch).eq('id', plano.manterId).eq('grupo_id', req.grupoId);
         if (error) return res.status(500).json({ erro: error.message });

@@ -256,4 +256,4 @@ function casar(previsoes, transacoes) {
   return saida;
 }
 
-module.exports = { casar, afinidade, TOLERANCIA_VALOR, TOLERANCIA_AMPLA_PCT, SEM_NOME_PCT, JANELA_DIAS, normCarteira, diasEntre };
+module.exports = { casar, afinidade, relacaoCategoria, TOLERANCIA_VALOR, TOLERANCIA_AMPLA_PCT, SEM_NOME_PCT, JANELA_DIAS, normCarteira, diasEntre };
