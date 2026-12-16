@@ -287,12 +287,10 @@ module.exports = async function handleInvestimentos(data, ctx) {
       return;
     }
 
-    const cats = {};
-    let total = 0;
-    txs.forEach(t => { cats[t.categoria] = (cats[t.categoria]||0) + t.valor; total += t.valor; });
+    const total = txs.reduce((s, t) => s + t.valor, 0);
     const resumo = `Total: ${fmt(total)}\n` +
-      Object.entries(cats).sort((a,b)=>b[1]-a[1])
-        .map(([c,v]) => `- ${c}: ${fmt(v)}`).join('\n');
+      require('../services/porCategoria').somarPorCategoria(txs)
+        .map((c) => `- ${c.categoria}: ${fmt(c.total)}`).join('\n');
 
     await enviarTexto(phone, '🧠 Analisando seus gastos... aguarde um segundo.');
     const dicas = await gerarDicas(resumo);

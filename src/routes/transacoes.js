@@ -8,6 +8,8 @@ const { travarSeMudouData, faltaColunaTravada, semTrava } = require('../services
 const auth     = require('../middlewares/auth');
 const { exigirPermissao } = require('../middlewares/permissao');
 const { calcularResumo, calcularResumoAnual } = require('../services/resumoTransacoes');
+// Uma categoria, uma grafia (relato do Cleiton, dez/2026).
+const { categoriaParaGravar, filtrarCategoria } = require('../services/porCategoria');
 // Rateio (migration 151): a aritmética e as recusas vivem no serviço, travadas
 // em `npm run eval:rateio`. Aqui fica só a persistência.
 const { montarRateio, montarDesfazer } = require('../services/rateio');
@@ -517,6 +519,9 @@ router.get('/:phone', auth, async (req, res) => {
     // Aba "Arquivadas" (migration 131): com ?arquivadas=1 devolve SÓ as que EU
     // escondi. Sem o parâmetro, elas ficam de fora de tudo.
     const verArquivadas = req.query.arquivadas === '1' || req.query.arquivadas === 'true';
+    // Busca por descrição em TODOS os meses (a tela só tem o mês aberto).
+    const buscaCrua = String(limpo(req.query.busca) || '').trim().slice(0, 60);
+    const buscaTexto = buscaCrua ? `%${buscaCrua.replace(/[\\%_]/g, '\\$&')}%` : null;
 
     // Tenta com JOIN — se a FK não existir no schema, cai para SELECT * sem join
     let query = supabase.from('transacoes')
@@ -536,7 +541,8 @@ router.get('/:phone', auth, async (req, res) => {
     else if (mes)  query = query.gte("data", `${mes}-01`).lt("data", proximoMesPrimeiroDia(mes));
     if (ate)       query = query.lte('data', ate); // exclui lançamentos futuros (ex.: parcelas)
     if (tipo)      query = query.eq('tipo', tipo);
-    if (categoria) query = query.eq('categoria', categoria);
+    if (categoria) query = filtrarCategoria(query, categoria);
+    if (buscaTexto) query = query.ilike('observacao', buscaTexto);
 
     if (criado_por) {
       query = query.eq('criado_por', criado_por); // filtro por membro (user_id) — escopo do grupo
@@ -567,7 +573,8 @@ router.get('/:phone', auth, async (req, res) => {
         else if (mes)  q = q.gte("data", `${mes}-01`).lt("data", proximoMesPrimeiroDia(mes));
         if (ate)       q = q.lte('data', ate);
         if (tipo)      q = q.eq('tipo', tipo);
-        if (categoria) q = q.eq('categoria', categoria);
+        if (categoria) q = filtrarCategoria(q, categoria);
+        if (buscaTexto) q = q.ilike('observacao', buscaTexto);
         q = await arquivadas.filtrar(q, { userId: user.id, mostrar: verArquivadas ? 'minhas' : 'nenhuma' });
         if (criado_por) q = q.eq('criado_por', criado_por);
         else if (criado_por_me === 'true') q = q.eq('criado_por', user.id);
@@ -600,8 +607,9 @@ async function dividirDepoisDeCriar(grupoId, tx, divisao) {
 
 router.post('/', auth, exigirPermissao('admin', 'escrita'), async (req, res) => {
   try {
-    const { phone, tipo, categoria, valor, observacao, carteira_nome, data, pago, recorrente,
+    const { phone, tipo, valor, observacao, carteira_nome, data, pago, recorrente,
       transferencia } = req.body;
+    const categoria = categoriaParaGravar(req.body.categoria);
     // "Nos próximos meses" do Nova transação (chamado de 03/12/2026): quem
     // escolhe a conta na hora de pagar quer "Deixar a pagar" (nao_lancar).
     // Valor fora da lista vira undefined e cai no padrão da carteira.
@@ -806,7 +814,7 @@ router.post('/parcelado', auth, exigirPermissao('admin', 'escrita'), async (req,
         grupo_id:      grupoId,
         criado_por:    userId,
         tipo:          'Gasto',
-        categoria:     categoria || '📦 Outros',
+        categoria:     categoriaParaGravar(categoria) || '📦 Outros',
         ...valoresDaParcela,
         observacao:    (observacao || '').toString().slice(0, 200),
         carteira_nome: card.nome,

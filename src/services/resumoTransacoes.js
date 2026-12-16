@@ -8,6 +8,7 @@
 // =============================================================================
 const supabase = require('../db/supabase');
 const { ehPagamentoFatura, ehPagamentoFaturaLegado, ehAjusteSaldo } = require('./categorizar');
+const { somarPorCategoria } = require('./porCategoria');
 
 // Primeiro dia do mês seguinte (YYYY-MM-01) — limite exclusivo seguro.
 function proximoMesPrimeiroDia(mes) {
@@ -70,8 +71,9 @@ async function calcularResumo({ grupoId, mes, criadoPorId } = {}) {
   }
 
   let receitas = 0, gastos = 0;
-  const porCategoria    = {}; // gastos por categoria
-  const porCategoriaRec = {}; // receitas por categoria (mesma regra do total)
+  // Pelo NOME da categoria, não pelo texto cru (ver porCategoria.js).
+  const linhasGasto = [];
+  const linhasReceita = [];
   const porMembro    = {}; // user_id -> { gastos, receitas }
   const bumpMembro = (id, campo, v) => {
     if (!id) return;
@@ -82,11 +84,11 @@ async function calcularResumo({ grupoId, mes, criadoPorId } = {}) {
     if (ehTransferencia(r)) return;
     if (r.tipo === 'Gasto') {
       gastos += r.valor;
-      porCategoria[r.categoria] = (porCategoria[r.categoria] || 0) + r.valor;
+      linhasGasto.push(r);
       bumpMembro(r.criado_por, 'gastos', r.valor);
     } else {
       receitas += r.valor;
-      porCategoriaRec[r.categoria || 'Outros'] = (porCategoriaRec[r.categoria || 'Outros'] || 0) + r.valor;
+      linhasReceita.push(r);
       bumpMembro(r.criado_por, 'receitas', r.valor);
     }
   });
@@ -103,12 +105,8 @@ async function calcularResumo({ grupoId, mes, criadoPorId } = {}) {
   return {
     receitas, gastos,
     saldo: receitas - gastos,
-    por_categoria: Object.entries(porCategoria)
-      .map(([categoria, total]) => ({ categoria, total }))
-      .sort((a, b) => b.total - a.total),
-    por_categoria_receitas: Object.entries(porCategoriaRec)
-      .map(([categoria, total]) => ({ categoria, total }))
-      .sort((a, b) => b.total - a.total),
+    por_categoria: somarPorCategoria(linhasGasto),
+    por_categoria_receitas: somarPorCategoria(linhasReceita, { padrao: 'Outros' }),
     por_membro: Object.entries(porMembro)
       .map(([user_id, v]) => ({
         user_id,

@@ -90,7 +90,7 @@ router.get('/financas/:phone', auth, exigirPlano(...PLANOS_WRAPPED), async (req,
 
     const lista = txs || [];
     let receitas = 0, gastos = 0;
-    const porCat = {};
+    const linhasGasto = [];
     const diasSet = new Set();
     let maiorGasto = null;
     for (const t of lista) {
@@ -107,14 +107,14 @@ router.get('/financas/:phone', auth, exigirPlano(...PLANOS_WRAPPED), async (req,
       if (ehGasto) {
         gastos += v;
         const c = t.categoria || 'Outros';
-        porCat[c] = (porCat[c] || 0) + v;
+        linhasGasto.push({ categoria: c, valor: v });
         if (!maiorGasto || v > maiorGasto.valor) maiorGasto = { valor: v, categoria: c, data: t.data };
       } else receitas += v;
       if (t.data) diasSet.add(t.data.slice(0, 10));
     }
     const movimentado = receitas + gastos;
-    const topCats = Object.entries(porCat).sort((a, b) => b[1] - a[1]).slice(0, 4)
-      .map(([categoria, total]) => ({ categoria, total, pct: gastos ? Math.round((total / gastos) * 100) : 0 }));
+    const topCats = require('../services/porCategoria').somarPorCategoria(linhasGasto).slice(0, 4)
+      .map(({ categoria, total }) => ({ categoria, total, pct: gastos ? Math.round((total / gastos) * 100) : 0 }));
 
     // delta vs período anterior (movimentado)
     let deltaMov = null;

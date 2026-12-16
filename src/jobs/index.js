@@ -16,6 +16,7 @@ const cron = {
 };
 const { venceHoje, lembreteHoje } = require('../services/frequenciaRecorrencia');
 const { CATEGORIA_FATURA } = require('../services/categorizar');
+const { jaLancadoHoje } = require('../services/porCategoria');
 const supabase  = require('../db/supabase');
 const hi = require('../services/habitoIntervalo');
 const { enviarTexto, enviarLink, enviarImagem } = require('../services/mensageiro');
@@ -540,10 +541,14 @@ cron.schedule('0 * * * *', async () => {
       }
 
       // ── FIXO: lança automaticamente. Dedup por transação já lançada hoje.
-      const { data: jaLancado } = await supabase.from('transacoes').select('id')
-        .eq('grupo_id', rec.grupo_id).eq('categoria', rec.categoria).eq('valor', rec.valor)
-        .gte('data', inicioHoje.toISOString()).lte('data', fimHoje.toISOString()).maybeSingle();
-      if (jaLancado) continue;
+      // ⚠️ Categoria pela CHAVE, não pelo texto: o "Moradia" lançado pelo zap é
+      // o mesmo da conta fixa gravada como "🏠 Moradia", e o texto cru deixava
+      // o cron lançar em dobro. Grafia diferente só vale se a linha ainda não é
+      // de outra conta fixa.
+      const { data: doDia } = await supabase.from('transacoes').select('id, categoria, recorrencia_id')
+        .eq('grupo_id', rec.grupo_id).eq('valor', rec.valor)
+        .gte('data', inicioHoje.toISOString()).lte('data', fimHoje.toISOString()).limit(50);
+      if (jaLancadoHoje(doDia, rec)) continue;
 
       // ⚠️ Modo 'prever': o banco VAI mandar essa mesma cobrança. Lançar como
       // paga faria o gasto contar DUAS vezes (caso real: "Claude R$113,50 dia
