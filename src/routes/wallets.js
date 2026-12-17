@@ -13,6 +13,7 @@ const { moverSaldo } = require('../services/saldoCarteira');
 const { competenciaAtual, cicloPorCompetencia, competenciaVizinha, hojeSP } = require('../services/cicloFatura');
 const { valorExibido } = require('../services/faturaVista');
 const { marcarDaEmpresa } = require('../services/contaDaEmpresa');
+const { contaComEsseNome, avisoNomeEmUso } = require('../services/nomeConta');
 const norm     = p => p?.replace(/\D/g, '');
 
 /** Aritmética do valor exibido — fonte única em services/faturaVista.js. */
@@ -87,11 +88,23 @@ router.get('/:phone', auth, async (req, res) => {
 // POST /api/wallets
 router.post('/', auth, exigirPermissao('admin', 'escrita'), async (req, res) => {
   try {
-    const { nome, tipo, saldo, limite, cheque_especial,
+    const { tipo, saldo, limite, cheque_especial, novo,
             dia_fechamento, dia_vencimento, bandeira, ultimos4, moeda,
             fechamento_dia_proxima } = req.body;
     const grupoId = req.grupoId; // grupo do usuário autenticado (exigirPermissao)
     if (!grupoId) return res.status(404).json({ erro: 'Não encontrado' });
+    const nome = novo === true ? String(req.body.nome ?? '').trim() : req.body.nome;
+
+    // ⚠️ `novo: true` = a tela está CRIANDO. Sem isto o upsert por nome atualiza
+    // a carteira que já existe em vez de criar (ver services/nomeConta).
+    if (novo === true) {
+      if (!nome) return res.status(400).json({ erro: 'Informe um nome.' });
+      const { data: todas, error: eNomes } = await supabase.from('wallets')
+        .select('nome, tipo').eq('grupo_id', grupoId);
+      if (eNomes) throw eNomes;
+      const emUso = contaComEsseNome(nome, todas);
+      if (emUso) return res.status(409).json({ erro: avisoNomeEmUso(emUso), motivo: 'nome_duplicado' });
+    }
 
     // Saldo ANTES do upsert: se a conta já existe e o saldo muda, a diferença
     // vira Ajuste (rastro). Se é CRIAÇÃO, o saldo é abertura (patrimônio) e NÃO
