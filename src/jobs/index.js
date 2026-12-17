@@ -23,6 +23,7 @@ const { enviarTexto, enviarLink, enviarImagem } = require('../services/mensageir
 const { criarPendente } = require('../services/pendentes');
 const { garantirCarteira } = require('../services/carteiraGarantida');
 const { avisosLigados, briefingLigado, briefingCobriuCompromisso } = require('../services/avisos');
+const { semAcesso } = require('../config/planos');
 const { resolvidasNoMes: resolvidasDoMes } = require('../services/resolvidasNoMes');
 const { enviarProativo, enviarProativoDetalhado, provedor } = require('../services/proativo');
 const { falar, templateAgente, templateDoAviso, templateLista, aberturaDe } = require('../agentes');
@@ -162,7 +163,8 @@ const brl = (v, moeda = null) => require('../services/moeda').formatar(v, moeda)
 async function phoneDono(grupoId) {
   const { data: grupo } = await supabase.from('grupos').select('dono_id').eq('id', grupoId).single();
   if (!grupo) return null;
-  const { data: user } = await supabase.from('users').select('phone').eq('id', grupo.dono_id).single();
+  const { data: user } = await supabase.from('users').select('phone, plano, vitalicio').eq('id', grupo.dono_id).single();
+  if (semAcesso(user)) return null;   // item sem autor: o `avisosLigados(null)` de quem chama não vê o plano
   return user?.phone || null;
 }
 
@@ -1143,7 +1145,7 @@ cron.schedule('*/15 * * * *', async () => {
         // estágio 2.
         if (diasPraAcabar > 3 || diasPraAcabar < 1) continue;
         if (String(u.of_fim_avisado_em || '').slice(0, 10) === sp.dataStr) continue;
-        if (!(await avisosLigados(u.id))) continue;
+        if (!(await avisosLigados(u.id, { mesmoSemPlano: true }))) continue;
 
         // ⚠️ SÓ QUEM VAI PERDER O BANCO. Quem não tem nenhum conectado, ou tem
         // todos cobertos pela franquia do plano (assinou o Premium e cancelou a
@@ -1249,7 +1251,7 @@ cron.schedule('*/15 * * * *', async () => {
 
       // ── AVISO (1x por dia) ────────────────────────────────────────────────
       const hojeAvisado = String(avisadoEm || '').slice(0, 10) === sp.dataStr;
-      if (!hojeAvisado && perfil?.phone && (await avisosLigados(userId))) {
+      if (!hojeAvisado && perfil?.phone && (await avisosLigados(userId, { mesmoSemPlano: true }))) {
         await supabase.from('users')
           .update({ of_excedente_avisado: new Date().toISOString() })
           .eq('id', userId);
@@ -2474,6 +2476,23 @@ cron.schedule('30 4 * * *', () => {
   }
 });
 console.log('   • Todo dia 04:30 — diagnóstico financeiro da base');
+
+// ─────────────────────────────────────────────────────────────────
+// JOB 2V — Todo dia às 04:50 (UTC, 01:50 em SP): PLANO VENCIDO perde o acesso.
+// Quem corta no dia a dia é o webhook (Stripe/Play/Apple); isto pega o que ele
+// não pega: webhook que falhou e acesso dado por N dias no /admin, que não
+// gera evento nenhum. Regra e travas em services/vencimentoPlano.js.
+// ─────────────────────────────────────────────────────────────────
+cron.schedule('50 4 * * *', async () => {
+  try {
+    const r = await require('../services/vencimentoPlano').encerrarVencidos();
+    if (r.erro) console.error('⏳ Planos vencidos: não rodou —', r.erro);
+    else if (r.encerrados) console.log(`⏳ Planos vencidos: ${r.encerrados} conta(s) sem acesso`);
+  } catch (e) {
+    console.error('⏳ Planos vencidos falharam:', e.message);
+  }
+});
+console.log('   • Todo dia 04:50 UTC — plano vencido perde o acesso');
 
 // ─────────────────────────────────────────────────────────────────
 // JOB 1T — Todo dia às 05:15 (SP): CONTAS QUE SE REPETEM (Sora Negócios)

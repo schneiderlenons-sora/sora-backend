@@ -2,6 +2,7 @@ const express  = require('express');
 const { limparInvisiveis } = require('../services/textoEntrada');
 const router   = express.Router();
 const supabase = require('../db/supabase');
+const { semAcesso } = require('../config/planos');
 const { enviarTexto, enviarMenu, enviarLink, enviarBotaoLink, enviarImagem } = require('../services/mensageiro');
 const { responderFaq } = require('../services/faq');
 const { emRecuperacao, RECUPERACAO_TEXT, linkRecuperacao } = require('../services/recuperacaoPagamento');
@@ -378,7 +379,10 @@ async function processarMensagem({ phone, mensagem, imageUrl, legendaImg, docInf
     // ── 2.5. Verifica se há pendente aguardando resposta ──────────
     // Se a última interação foi uma pergunta da Sora (ex.: "de qual conta?"),
     // tenta resolver com a mensagem atual antes de interpretar como nova ação.
-    const pendente = await buscarPendente(user.id);
+    // ⚠️ SEM PLANO NÃO RESPONDE PENDENTE: "sim" a um lembrete antigo lançava e dava
+    // baixa antes da trava 3.5, que só olha a ação interpretada lá embaixo.
+    const semPlano = semAcesso(user);
+    const pendente = semPlano ? null : await buscarPendente(user.id);
     if (pendente) {
       const resolvido = await resolverPendente(pendente, mensagem, {
         phone, grupoId, user,
@@ -506,7 +510,7 @@ async function processarMensagem({ phone, mensagem, imageUrl, legendaImg, docInf
     // ⚠️ Só dispara pra quem tem empresa FÍSICA/HÍBRIDA cadastrada: em conta
     // pessoal "vendi meu celular por 500" é RECEITA, e interceptar isso
     // quebraria o fluxo de finanças pessoais.
-    if (!data) {
+    if (!data && !semPlano) {
       try {
         if (await require('../handlers/vendaNegocio').capturaVenda(mensagem, { phone, user })) return;
       } catch (e) { console.error('venda negócio:', e.message); }
@@ -563,7 +567,7 @@ async function processarMensagem({ phone, mensagem, imageUrl, legendaImg, docInf
 
     // Detetive Watson: "tem alguma duplicada?" → investiga e lista, sem IA.
     // ANTES do FAQ porque "duplicada" é pedido de AÇÃO, não pergunta genérica.
-    if (!data && user?.grupo_ativo) {
+    if (!data && !semPlano && user?.grupo_ativo) {
       const watson = require('../handlers/duplicadas');
       if (watson.ehPedidoDuplicadas(mensagem)) {
         try {

@@ -75,8 +75,21 @@ function ehPremiumOuAcima(plano) {
   return GROW_COMPLETO.includes(normalizarPlano(plano));
 }
 
+/**
+ * Conta SEM ACESSO: nunca pagou, cancelou ou o pagamento foi recusado.
+ *
+ * ⚠️ Vitalício nunca entra aqui, mesmo que a coluna `plano` esteja errada.
+ * ⚠️ Linha sem a coluna `plano` (select que não a trouxe, leitura que falhou)
+ * não é "sem acesso": na dúvida, não se corta quem pode estar pagando.
+ */
+function semAcesso(user) {
+  if (!user || user.plano === undefined || user.vitalicio) return false;
+  return normalizarPlano(user.plano) === 'inativo';
+}
+
 module.exports = {
   PLANOS,
+  semAcesso,
   GROW_BASE,
   GROW_AGENDA,
   GROW_COMPLETO,

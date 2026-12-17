@@ -16,6 +16,7 @@
 // enxurrada de alertas do mesmo limite.
 // =============================================================================
 const supabase = require('../db/supabase');
+const { semAcesso } = require('../config/planos');
 const { enviarProativo } = require('../services/proativo');
 
 // Nome de categoria pra comparação: sem emoji, sem acento, minúsculo.
@@ -130,9 +131,9 @@ async function avisarGrupo(grupoId, fallbackPhone, msg, template) {
   try {
     // Só membros com avisos ligados (kill-switch users.avisos_ativos).
     const { data } = await supabase.from('grupo_membros')
-      .select('users(phone, name, avisos_ativos)').eq('grupo_id', grupoId);
+      .select('users(phone, name, avisos_ativos, plano, vitalicio)').eq('grupo_id', grupoId);
     membros = (data || [])
-      .filter((m) => m.users?.phone && m.users.avisos_ativos !== false)
+      .filter((m) => m.users?.phone && m.users.avisos_ativos !== false && !semAcesso(m.users))
       .map((m) => ({ phone: m.users.phone, nome: m.users.name }));
   } catch {
     // Pré-migration 055 (sem a coluna) → cai pro comportamento antigo.
@@ -144,7 +145,13 @@ async function avisarGrupo(grupoId, fallbackPhone, msg, template) {
 
   const vistos = new Set();
   const destinos = membros.filter((m) => !vistos.has(m.phone) && vistos.add(m.phone));
-  if (!destinos.length && fallbackPhone) destinos.push({ phone: fallbackPhone, nome: null });
+  if (!destinos.length && fallbackPhone) {
+    // Grupo sem membros listados (o "Pessoal" não tem): vale quem lançou, que
+    // também pode estar sem plano (o banco segue importando por até 3 dias).
+    const { data: quem } = await supabase.from('users')
+      .select('plano, vitalicio').eq('phone', fallbackPhone).maybeSingle();
+    if (!semAcesso(quem)) destinos.push({ phone: fallbackPhone, nome: null });
+  }
 
   // Estourar o teto é o aviso mais característico do Don Baleone — o
   // "mafioso" que puxa a orelha. Com AGENTES_VOZ desligado, `falar` devolve o

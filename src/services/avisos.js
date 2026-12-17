@@ -1,25 +1,36 @@
 // =====================================================================
 // Kill-switch dos avisos da Sora (coluna users.avisos_ativos).
-// avisosLigados(userId) → false só quando o usuário desligou os avisos.
+// avisosLigados(userId) → false quando o usuário desligou os avisos OU quando a
+// conta está sem plano (cancelou, pagamento recusado). ⚠️ Sem a 2ª parte, quem
+// parava de pagar perdia o painel mas seguia recebendo o resumo da manhã, os
+// lembretes e os fechamentos para sempre (17/12/2026: 9 pessoas, todo dia).
+// `{ mesmoSemPlano: true }`: só pro aviso que existe POR CAUSA da falta de plano
+// (banco que vai ser desligado).
 // Tolerante: se a coluna não existir (pré-migration 055) ou der erro, retorna
 // true (comportamento atual). Cache curto (60s) pra não pesar nos crons.
 // =====================================================================
 const supabase = require('../db/supabase');
+const { semAcesso } = require('../config/planos');
 
 const cache = new Map(); // userId → { v, t }
 const TTL = 60 * 1000;
 
-async function avisosLigados(userId) {
+async function avisosLigados(userId, { mesmoSemPlano = false } = {}) {
   if (!userId) return true;
+  const resposta = (c) => c.ligados && (mesmoSemPlano || !c.semPlano);
   const c = cache.get(userId);
-  if (c && Date.now() - c.t < TTL) return c.v;
-  let v = true;
+  if (c && Date.now() - c.t < TTL) return resposta(c);
+  const novo = { ligados: true, semPlano: false, t: Date.now() };
   try {
-    const { data } = await supabase.from('users').select('avisos_ativos').eq('id', userId).maybeSingle();
-    if (data) v = data.avisos_ativos !== false;
-  } catch { /* coluna ausente → mantém true */ }
-  cache.set(userId, { v, t: Date.now() });
-  return v;
+    const { data } = await supabase.from('users')
+      .select('avisos_ativos, plano, vitalicio').eq('id', userId).maybeSingle();
+    if (data) {
+      novo.ligados = data.avisos_ativos !== false;
+      novo.semPlano = semAcesso(data);
+    }
+  } catch { /* leitura falhou → mantém ligado */ }
+  cache.set(userId, novo);
+  return resposta(novo);
 }
 
 // briefingLigado(userId) → true quando o usuário tem o briefing matinal ATIVO.
