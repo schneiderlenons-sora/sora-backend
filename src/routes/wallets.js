@@ -35,6 +35,7 @@ const {
 // Campos de moeda da fatura e câmbio dos cartões: em services/faturasDoGrupo.js
 // (a rota de status de um cartão também usa).
 const { faturasDoGrupo, camposMoedaFatura, tabelaDosCartoes } = require('../services/faturasDoGrupo');
+const { historicoDeFaturas } = require('../services/historicoFaturas');
 
 // A conversão mora em `services/moeda.js` (comSaldoNaBase) — o `/api/dashboard`
 // precisa da MESMA, e enquanto ela viveu aqui só esta rota convertia.
@@ -768,6 +769,20 @@ router.get('/faturas/:phone', auth, async (req, res) => {
     // o widget. Ver o cabeçalho de lá.
     const faturas = await faturasDoGrupo(grupoId, { offset });
     res.json({ offset, faturas });
+  } catch (err) { res.status(500).json({ erro: err.message }); }
+});
+
+// GET /api/wallets/faturas/:phone/historico?de=-5&ate=1
+// O valor de cada fatura de cada cartão, pro gráfico da aba Cartões. Mesma regra
+// do card e do detalhe (ver services/historicoFaturas.js).
+router.get('/faturas/:phone/historico', auth, async (req, res) => {
+  try {
+    const grupoId = req.authUser?.grupoAtivo || req.grupoId;
+    if (!grupoId) return res.status(404).json({ erro: 'Não encontrado' });
+    const faturas = await historicoDeFaturas(grupoId, {
+      de: parseInt(req.query.de, 10), ate: parseInt(req.query.ate, 10),
+    });
+    res.json({ faturas });
   } catch (err) { res.status(500).json({ erro: err.message }); }
 });
 

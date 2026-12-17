@@ -48,6 +48,7 @@
     "eval:saldo-conta-banco": "node evals/saldoContaBanco.eval.js",
     "eval:valor-fatura": "node evals/valorFatura.eval.js",
     "eval:por-categoria": "node evals/porCategoria.eval.js",
+    "eval:historico-faturas": "node evals/historicoFaturas.eval.js",
     "eval:duplicadas": "node evals/duplicadas.eval.js",
     "eval:agentes": "node evals/agentes.eval.js",
     "eval:parcelas-previstas": "node evals/parcelasPrevistas.eval.js",
