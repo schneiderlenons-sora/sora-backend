@@ -2413,6 +2413,69 @@ cron.schedule('*/15 * * * *', async () => {
 console.log(`   • A cada 15min — recuperação de pagamento recusado ${process.env.RECUPERACAO_ATIVA === '1' ? '' : '(DESATIVADA)'}`);
 
 // ─────────────────────────────────────────────────────────────────
+// JOB 1Q — RENOVAÇÃO RECUSADA de quem já assina (migration 231).
+//
+// Não é a recuperação de lead acima: aqui a pessoa JÁ É cliente, o cartão
+// recusou a renovação e o plano virou `inativo` na hora, enquanto o Stripe
+// segue tentando 9× em 14 dias. Sem aviso ela só descobria ao abrir o app —
+// 6 das assinaturas perdidas no 1º mês foram isso (medido 18/12/2026).
+//
+// O webhook do Stripe (frontend) marca `cobranca_pendente_em` na 1ª e na 5ª
+// tentativa; aqui sai o aviso e a marca some. No máximo 2 avisos por recusa
+// (`cobranca_avisos`, que o webhook zera quando o plano volta). O link é o
+// botão "Abrir Painel" do `lembretes_gerais`: o paywall leva pra /planos,
+// que mostra "Pagar com outro cartão" (a fatura pendente do Stripe).
+// Desliga com AVISO_COBRANCA=0 no Render.
+// ─────────────────────────────────────────────────────────────────
+async function processarCobrancasRecusadas() {
+  // 30 min de folga: quem trocou o cartão na hora não recebe aviso à toa.
+  const limite = new Date(Date.now() - 30 * 60000).toISOString();
+  const { data, error } = await supabase.from('users')
+    .select('id, name, phone, plano, vitalicio, cobranca_avisos')
+    .not('cobranca_pendente_em', 'is', null)
+    .lt('cobranca_pendente_em', limite)
+    .limit(50);
+  if (error) {
+    if (!/cobranca_/.test(error.message)) console.warn('[cobranca] consulta falhou:', error.message);
+    return; // sem a migration 231 a coluna não existe: nada a fazer ainda
+  }
+
+  for (const u of data || []) {
+    const avisos = u.cobranca_avisos || 0;
+    // Pagou nesse meio-tempo, é vitalício, não tem WhatsApp ou já recebeu os
+    // 2 avisos: só tira a marca.
+    const avisar = u.plano === 'inativo' && !u.vitalicio && !!u.phone && avisos < 2;
+
+    // MARCA ANTES DE ENVIAR, e só se ainda estiver marcado: duas instâncias ou
+    // um restart no meio não mandam o mesmo aviso duas vezes.
+    const { data: peguei, error: e } = await supabase.from('users')
+      .update({ cobranca_pendente_em: null, cobranca_avisos: avisar ? avisos + 1 : avisos })
+      .eq('id', u.id)
+      .not('cobranca_pendente_em', 'is', null)
+      .select('id');
+    if (e) { console.warn('[cobranca] marcar falhou:', e.message); continue; }
+    if (!peguei?.length || !avisar) continue;
+
+    const nome = (u.name || '').trim().split(/\s+/)[0] || 'Oi';
+    const recado = avisos === 0
+      ? `${nome}, o cartão recusou a renovação do seu plano da Sora. Pra não perder o acesso, é só pagar com outro cartão em Planos: leva 1 minuto, seus dados continuam guardados e não precisa assinar de novo.`
+      : `${nome}, a renovação do seu plano da Sora continua pendente porque o cartão segue recusando. Pague com outro cartão em Planos antes que a assinatura seja cancelada. Seus dados continuam guardados.`;
+    try {
+      const r = await lembreteDetalhado(u.phone, recado, recado);
+      console.log(`💳 [cobranca] aviso ${avisos + 1} ${r.ok ? 'enviado' : 'NÃO saiu'} p/ ${u.id}`);
+    } catch (err) {
+      console.error('[cobranca] envio falhou p/', u.id, err.message);
+    }
+  }
+}
+cron.schedule('*/15 * * * *', async () => {
+  if (process.env.AVISO_COBRANCA === '0') return;
+  try { await processarCobrancasRecusadas(); }
+  catch (e) { console.log('💳 Aviso de renovação recusada falhou:', e.message); }
+});
+console.log(`   • A cada 15min — aviso de renovação recusada ${process.env.AVISO_COBRANCA === '0' ? '(DESATIVADO)' : ''}`);
+
+// ─────────────────────────────────────────────────────────────────
 // JOB 1P — RECUPERAÇÃO de cadastro sem pagamento (abandono no paywall).
 // A cada 30 min, manda WhatsApp (login + cupom SORA15) pra quem criou conta,
 // nunca ativou plano e tem WhatsApp. Drena em lotes de 50. Migration 056.
