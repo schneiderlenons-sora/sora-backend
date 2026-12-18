@@ -9,6 +9,7 @@ const router   = express.Router();
 const supabase = require('../db/supabase');
 const auth     = require('../middlewares/auth');
 const { exigirPlano } = require('../middlewares/plano');
+const X = require('../services/wrappedExtras');
 
 // ⚠️ O WRAPPED NÃO TINHA CHECAGEM DE PLANO NENHUMA — só `auth` e os mínimos
 // de volume de dados. Enquanto `inativo` era a única alternativa a pagar, o
@@ -59,21 +60,6 @@ function diasDeUso(user) {
   return Math.floor((Date.now() - new Date(user.created_at).getTime()) / 86400000);
 }
 
-// Maior sequência de dias consecutivos presentes num Set de datas 'YYYY-MM-DD'
-function maiorSequencia(datasSet) {
-  const datas = [...datasSet].sort();
-  let melhor = 0, atual = 0, anterior = null;
-  for (const d of datas) {
-    if (anterior) {
-      const diff = (new Date(d) - new Date(anterior)) / 86400000;
-      atual = diff === 1 ? atual + 1 : 1;
-    } else atual = 1;
-    melhor = Math.max(melhor, atual);
-    anterior = d;
-  }
-  return melhor;
-}
-
 // ─── FINANCE ──────────────────────────────────────────────────────────────
 router.get('/financas/:phone', auth, exigirPlano(...PLANOS_WRAPPED), async (req, res) => {
   try {
@@ -107,7 +93,7 @@ router.get('/financas/:phone', auth, exigirPlano(...PLANOS_WRAPPED), async (req,
       if (ehGasto) {
         gastos += v;
         const c = t.categoria || 'Outros';
-        linhasGasto.push({ categoria: c, valor: v });
+        linhasGasto.push({ categoria: c, valor: v, data: t.data });
         if (!maiorGasto || v > maiorGasto.valor) maiorGasto = { valor: v, categoria: c, data: t.data };
       } else receitas += v;
       if (t.data) diasSet.add(t.data.slice(0, 10));
@@ -130,8 +116,17 @@ router.get('/financas/:phone', auth, exigirPlano(...PLANOS_WRAPPED), async (req,
     const dias = diasDeUso(user);
     const disponivel = dias >= MIN_DIAS_USO && lista.length >= MIN_LANCAMENTOS;
 
+    // Os números "de história" dos slides novos (services/wrappedExtras.js).
+    const { serie, pico } = X.ritmo(linhasGasto, P);
+
     res.json({
       disponivel, periodo: P.periodo, periodo_label: P.label, anual: P.anual,
+      inicio: P.inicio, fim: P.fim,
+      ritmo: serie, dia_mais_caro: pico,
+      dia_semana: X.diaDaSemana(linhasGasto),
+      favorito: X.favorito(linhasGasto),
+      dias_ativos: X.calendario(diasSet),
+      maior_sequencia: X.maiorSequencia(diasSet),
       movimentado, receitas, gastos, economia: receitas - gastos,
       n_lancamentos: lista.length, dias_registrando: diasSet.size,
       delta_movimentado_pct: deltaMov,
@@ -159,14 +154,30 @@ router.get('/grow/:phone', auth, exigirPlano(...PLANOS_WRAPPED), async (req, res
     // próprio usuário, não do grupo. Finanças seguem por grupo em outra rota.
     const uid = user.id;
 
-    const [{ data: regs }, { data: habitos }, { data: tarefas }, { data: humores }] = await Promise.all([
-      supabase.from('registros_habito').select('habito_id, data, concluido').eq('user_id', uid).gte('data', P.inicio).lt('data', P.fim),
-      supabase.from('habitos').select('id, nome, icone').eq('user_id', uid),
-      supabase.from('tarefas').select('id, concluida, updated_at, created_at').eq('user_id', uid),
-      supabase.from('registros_humor').select('humor, data').eq('user_id', uid).gte('data', P.inicio).lt('data', P.fim),
+    // Estudos, treinos, metas de vida e emoções entraram em dez/2026. Cada
+    // consulta é tolerante: tabela ou coluna que não existe vira lista vazia
+    // (o `error` do Supabase é lido e só some o slide daquela parte).
+    const lerOuVazio = async (q, nome) => {
+      const { data, error } = await q;
+      if (error) { console.warn(`[wrapped] ${nome}: ${error.message}`); return []; }
+      return data || [];
+    };
+    const fimTs = `${P.fim}T03:00:00Z`, iniTs = `${P.inicio}T03:00:00Z`; // meia-noite de São Paulo
+    const [regs, habitos, tarefas, humoresComEmocao, estudos, aulas, treinos, metas] = await Promise.all([
+      lerOuVazio(supabase.from('registros_habito').select('habito_id, data, concluido').eq('user_id', uid).gte('data', P.inicio).lt('data', P.fim), 'habitos'),
+      lerOuVazio(supabase.from('habitos').select('id, nome, icone').eq('user_id', uid), 'habitos'),
+      lerOuVazio(supabase.from('tarefas').select('id, concluida, updated_at, created_at').eq('user_id', uid), 'tarefas'),
+      lerOuVazio(supabase.from('registros_humor').select('humor, data, emocoes').eq('user_id', uid).gte('data', P.inicio).lt('data', P.fim), 'humor'),
+      lerOuVazio(supabase.from('sessoes_estudo').select('duracao_min, data').eq('user_id', uid).gte('data', P.inicio).lt('data', P.fim), 'estudos'),
+      lerOuVazio(supabase.from('aulas_estudo').select('id').eq('user_id', uid).gte('concluida_em', P.inicio).lt('concluida_em', P.fim), 'aulas'),
+      lerOuVazio(supabase.from('treino_registros').select('duracao_min, data, treino_nome').eq('user_id', uid).gte('data', P.inicio).lt('data', P.fim), 'treinos'),
+      lerOuVazio(supabase.from('metas_vida').select('titulo, icone, concluida_em').eq('user_id', uid).gte('concluida_em', iniTs).lt('concluida_em', fimTs), 'metas'),
     ]);
+    // Sem a coluna `emocoes` (migration 217), repete só com o humor.
+    const humores = humoresComEmocao.length ? humoresComEmocao
+      : await lerOuVazio(supabase.from('registros_humor').select('humor, data').eq('user_id', uid).gte('data', P.inicio).lt('data', P.fim), 'humor');
 
-    const feitos = (regs || []).filter(r => r.concluido);
+    const feitos = regs.filter(r => r.concluido);
     const habitosConcluidos = feitos.length;
 
     // top hábitos
@@ -183,7 +194,19 @@ router.get('/grow/:phone', auth, exigirPlano(...PLANOS_WRAPPED), async (req, res
       total, pct: Math.round((total / topVal) * 100),
     }));
 
-    const maiorStreak = maiorSequencia(diasSet);
+    const maiorStreak = X.maiorSequencia(diasSet);
+
+    // Estudo e treino: tempo somado e quantas vezes.
+    const minutosEstudo = estudos.reduce((s, e) => s + (Number(e.duracao_min) || 0), 0);
+    const minutosTreino = treinos.reduce((s, t) => s + (Number(t.duracao_min) || 0), 0);
+    const porTreino = {};
+    for (const t of treinos) { const n = (t.treino_nome || '').trim(); if (n) porTreino[n] = (porTreino[n] || 0) + 1; }
+    const treinoTop = Object.entries(porTreino).sort((a, b) => b[1] - a[1])[0] || null;
+
+    // A emoção que mais apareceu no Bem-estar.
+    const porEmocao = {};
+    for (const h of humores) for (const e of (h.emocoes || [])) { const k = String(e || '').trim(); if (k) porEmocao[k] = (porEmocao[k] || 0) + 1; }
+    const emocaoTop = Object.entries(porEmocao).sort((a, b) => b[1] - a[1])[0] || null;
 
     // tarefas concluídas no período (por updated_at, fallback created_at)
     const tarefasConcluidas = (tarefas || []).filter(t => {
@@ -192,11 +215,11 @@ router.get('/grow/:phone', auth, exigirPlano(...PLANOS_WRAPPED), async (req, res
       return d >= P.inicio && d < P.fim;
     }).length;
 
-    const humorMedio = (humores || []).length
+    const humorMedio = humores.length
       ? Math.round(((humores.reduce((s, h) => s + (Number(h.humor) || 0), 0)) / humores.length) * 10) / 10
       : null;
 
-    const atividade = habitosConcluidos + tarefasConcluidas;
+    const atividade = habitosConcluidos + tarefasConcluidas + estudos.length + treinos.length;
     const dias = diasDeUso(user);
     const disponivel = dias >= MIN_DIAS_USO && atividade >= MIN_ATIVIDADE_GROW;
 
@@ -207,6 +230,11 @@ router.get('/grow/:phone', auth, exigirPlano(...PLANOS_WRAPPED), async (req, res
       tarefas_concluidas: tarefasConcluidas,
       humor_medio: humorMedio,
       top_habitos: topHabitos,
+      dias_ativos: X.calendario(diasSet),
+      estudo: estudos.length ? { minutos: minutosEstudo, sessoes: estudos.length, aulas: aulas.length } : null,
+      treino: treinos.length ? { vezes: treinos.length, minutos: minutosTreino, favorito: treinoTop ? treinoTop[0] : null } : null,
+      metas_concluidas: metas.map(m => ({ titulo: m.titulo, icone: m.icone || '🎯' })),
+      emocao_top: emocaoTop ? { nome: emocaoTop[0], vezes: emocaoTop[1] } : null,
       faltam: {
         dias: Math.max(0, MIN_DIAS_USO - dias),
         atividade: Math.max(0, MIN_ATIVIDADE_GROW - atividade),
