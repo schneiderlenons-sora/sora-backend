@@ -225,6 +225,7 @@ router.get('/grow/:phone', auth, exigirPlano(...PLANOS_WRAPPED), async (req, res
 
     res.json({
       disponivel, periodo: P.periodo, periodo_label: P.label, anual: P.anual,
+      inicio: P.inicio, fim: P.fim,
       habitos_concluidos: habitosConcluidos,
       maior_streak: maiorStreak,
       tarefas_concluidas: tarefasConcluidas,
