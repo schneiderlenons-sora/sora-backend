@@ -39,6 +39,13 @@ function somarMeses(mes, n) {
   const d = new Date(Date.UTC(a, m - 1 + n, 1));
   return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
 }
+/** Gasto somado dia a dia: [dia 1, dias 1+2, …], até `ate` (incluso). */
+function acumular(gastos, ate) {
+  const dias = new Array(ate).fill(0);
+  for (const r of gastos) { const d = diaDe(r); if (d <= ate) dias[d - 1] += Number(r.valor) || 0; }
+  let s = 0;
+  return dias.map((v) => cent(s += v));
+}
 function diasNoMes(mes) {
   const [a, m] = mes.split('-').map(Number);
   return new Date(Date.UTC(a, m, 0)).getUTCDate();
@@ -101,6 +108,11 @@ function analisar({ linhas, mes, hoje, abertas = [] }) {
       receitas: cent(soma(corte(atual.r))), receitas_ant: cent(soma(corte(anterior.r))),
     },
     categorias,
+    // O mês em curso para em hoje; o anterior vai até o fim, pra mostrar o caminho.
+    acumulado: {
+      atual: acumular(atual.g, emCurso ? dia : diasNoMes(mes)),
+      anterior: acumular(anterior.g, diasNoMes(mesAnt)),
+    },
     composicao,
     meses: [...porMes.entries()].map(([m, l]) => ({
       mes: m, gastos: cent(soma(l.g)), receitas: cent(soma(l.r)), saldo: cent(soma(l.r) - soma(l.g)),

@@ -66,6 +66,10 @@ t('dia 1 sem histórico não projeta', analisar({ linhas: [g('2026-12-01', 80)],
 t('filtro por membro não projeta', analisar({ linhas: [...hist, ...dez], mes: '2026-12', hoje: '2026-12-21', abertas: null }).projecao === null);
 const c = analisar({ linhas: dez, mes: '2026-12', hoje: '2026-12-21' }).composicao;
 t('composição soma o mês', c.fixas === 2000 && c.parcelas === 600 && c.dia_a_dia === 400, c);
+const ac = analisar({ linhas: [...hist, ...dez], mes: '2026-12', hoje: '2026-12-21' });
+t('acumulado do mês em curso para em hoje e o anterior vai até o fim', ac.acumulado.atual.length === 21 && ac.acumulado.anterior.length === 30, ac.acumulado);
+t('acumulado termina nos mesmos totais da comparação', ac.acumulado.atual[20] === ac.comparacao.gastos && ac.acumulado.anterior[20] === ac.comparacao.gastos_ant, ac.comparacao);
+t('acumulado nunca desce', ac.acumulado.anterior.every((v, i, l) => !i || v >= l[i - 1]));
 t('vazio não quebra', analisar({ linhas: [], mes: '2026-12', hoje: '2026-12-19' }).projecao === null);
 
 console.log(`analise-mes: ${ok} ok, ${falhou} falha(s)`);
