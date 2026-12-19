@@ -39,6 +39,7 @@
     "eval:dia-recorrente": "node evals/diaRecorrenteCartao.eval.js",
     "eval:captura-rapida": "node evals/capturaRapidaGrow.eval.js",
     "eval:agenda-data-ia": "node evals/agendaDataIA.eval.js",
+    "eval:analise-mes": "node evals/analiseMes.eval.js",
     "eval:resumo-grow": "node evals/resumoGrow.eval.js",
     "eval:vencimento-divida": "node evals/vencimentoDivida.eval.js",
     "eval:divida-duplicada": "node evals/dividaDuplicada.eval.js",

@@ -90,6 +90,32 @@ router.post('/resumos', auth, async (req, res) => {
 });
 
 // =====================================================================
+// Painel personalizado (migration 232) — a arrumação do dashboard.
+// GET  /api/user/painel            → { layout, salvo }
+// POST /api/user/painel { layout } → { ok, salvo }   (null volta ao padrão)
+// ⚠️ `salvo: false` = a coluna ainda não existe. Não é erro: a tela guarda no
+//    aparelho e segue.
+// =====================================================================
+const semColuna = (e) => /dash_layout/i.test(e?.message || '');
+
+router.get('/painel', auth, async (req, res) => {
+  const { data, error } = await supabase
+    .from('users').select('dash_layout').eq('id', req.authUser?.id).maybeSingle();
+  if (error && !semColuna(error)) return res.status(500).json({ erro: error.message });
+  res.json({ layout: data?.dash_layout ?? null, salvo: !error });
+});
+
+router.post('/painel', auth, async (req, res) => {
+  const { limparLayout } = require('../services/painelLayout');
+  const layout = limparLayout(req.body?.layout);
+  if (layout === undefined) return res.status(400).json({ erro: 'Arrumação inválida.' });
+  const { error } = await supabase
+    .from('users').update({ dash_layout: layout }).eq('id', req.authUser?.id);
+  if (error && !semColuna(error)) return res.status(500).json({ erro: error.message });
+  res.json({ ok: true, salvo: !error });
+});
+
+// =====================================================================
 // GET  /api/user/avisos → todas as preferências de aviso (central de avisos)
 // POST /api/user/avisos { ...campos } → atualiza as enviadas
 // =====================================================================

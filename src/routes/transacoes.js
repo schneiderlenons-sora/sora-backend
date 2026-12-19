@@ -1614,6 +1614,24 @@ router.get('/:phone/resumo', auth, async (req, res) => {
   }
 });
 
+// GET /api/transacoes/:phone/analise?mes=2026-12&criado_por=<id>
+// O "o que mudou", a projeção e os últimos meses da aba Relatórios
+// (services/analiseMes.js). O quanto continua vindo do /resumo.
+router.get('/:phone/analise', auth, async (req, res) => {
+  try {
+    const user = usuarioReq(req);
+    if (!user?.grupo_ativo) return res.status(404).json({ erro: 'Usuário não encontrado' });
+    const hoje = new Date().toLocaleDateString('en-CA', { timeZone: 'America/Sao_Paulo' });
+    const mes = /^\d{4}-(0[1-9]|1[0-2])$/.test(req.query.mes || '') ? req.query.mes : hoje.slice(0, 7);
+    const { analiseDoMes } = require('../services/analiseMes');
+    res.json(await analiseDoMes({
+      grupoId: user.grupo_ativo, mes, hoje, criadoPorId: req.query.criado_por || undefined,
+    }));
+  } catch (err) {
+    res.status(500).json({ erro: err.message });
+  }
+});
+
 // GET /api/transacoes/:phone/anual?ano=2026&criado_por=<id>
 //
 // Os 12 meses do ano, com a MESMA regra do resumo mensal (fonte única em

@@ -321,7 +321,7 @@ function formatarAPagar(itens, janela, { fmt, fmtMoeda, paraBase, hoje = hojeSP(
  * Lê tudo que `montarItens` precisa, TOLERANTE por fonte: se uma falhar, as
  * outras seguem (uma resposta sem as faturas é melhor que nenhuma resposta).
  */
-async function coletar(grupoId, janela) {
+async function coletar(grupoId, janela, { semFaturas = false } = {}) {
   const supabase = require('../db/supabase');
   const { de, ate } = janela;
   const compDe = de.slice(0, 7);
@@ -381,7 +381,8 @@ async function coletar(grupoId, janela) {
   }
 
   // Faturas: a fatura atual de cada cartão, pela fonte única do painel.
-  const cartoes = wallets.filter((w) => w.tipo === 'Crédito' && w.dia_vencimento);
+  // `semFaturas`: quem só quer conta fixa e dívida não paga o cálculo das faturas.
+  const cartoes = semFaturas ? [] : wallets.filter((w) => w.tipo === 'Crédito' && w.dia_vencimento);
   if (cartoes.length) {
     const { competenciaAtual, cicloPorCompetencia } = require('./cicloFatura');
     const { statusFatura } = require('./faturaRollover');

@@ -9,6 +9,8 @@
 const supabase = require('../db/supabase');
 const { ehPagamentoFatura, ehPagamentoFaturaLegado, ehAjusteSaldo } = require('./categorizar');
 const { somarPorCategoria } = require('./porCategoria');
+const { repartirPorCarteira } = require('./gastoPorCarteira');
+const { lerTudo } = require('./lerTudo');
 
 // Primeiro dia do mês seguinte (YYYY-MM-01) — limite exclusivo seguro.
 function proximoMesPrimeiroDia(mes) {
@@ -39,12 +41,15 @@ function ehTransferencia(r) {
 
 // Resumo do mês: { receitas, gastos, saldo, por_categoria[], por_membro[] }.
 // criadoPorId (opcional): filtra só as transações criadas por esse usuário.
+// `gastos_conta` + `gastos_cartao` = `gastos` (ver services/gastoPorCarteira.js).
 async function calcularResumo({ grupoId, mes, criadoPorId } = {}) {
+  const lendoCartoes = supabase.from('wallets').select('nome')
+    .eq('grupo_id', grupoId).eq('tipo', 'Crédito').then((r) => r, (error) => ({ error }));
   let q = supabase.from('transacoes')
     // ⚠️ `ignorar_em` (146) precisa vir junto — `ehTransferencia` a lê. Pedir
     // uma coluna que não existe faria o SELECT INTEIRO falhar e o resumo do mês
     // voltar vazio pra todo mundo, então a leitura é tolerante logo abaixo.
-    .select('tipo, categoria, valor, criado_por, transferencia, ignorar_em')
+    .select('tipo, categoria, valor, criado_por, transferencia, carteira_nome, ignorar_em')
     .eq('grupo_id', grupoId)
     .gte('data', `${mes}-01`).lt('data', proximoMesPrimeiroDia(mes));
   if (criadoPorId) q = q.eq('criado_por', criadoPorId);
@@ -62,7 +67,7 @@ async function calcularResumo({ grupoId, mes, criadoPorId } = {}) {
   // ("Usuário não encontrado"). Aqui refaz sem a coluna.
   if (errIgnorar && /ignorar_em/i.test(errIgnorar.message || '')) {
     let q2 = supabase.from('transacoes')
-      .select('tipo, categoria, valor, criado_por, transferencia')
+      .select('tipo, categoria, valor, criado_por, transferencia, carteira_nome')
       .eq('grupo_id', grupoId)
       .gte('data', `${mes}-01`).lt('data', proximoMesPrimeiroDia(mes));
     if (criadoPorId) q2 = q2.eq('criado_por', criadoPorId);
@@ -102,9 +107,16 @@ async function calcularResumo({ grupoId, mes, criadoPorId } = {}) {
     (usrs || []).forEach(u => { nomes[u.id] = { name: u.name, phone: u.phone }; });
   }
 
+  // ⚠️ Sem a lista de cartões não há o que repartir: os campos NÃO saem e a tela
+  // mostra o total de sempre. Devolver tudo como "conta" seria mentir.
+  const cartoes = await lendoCartoes;
+  const repartido = cartoes.error ? {}
+    : repartirPorCarteira(linhasGasto, (cartoes.data || []).map((w) => w.nome));
+
   return {
     receitas, gastos,
     saldo: receitas - gastos,
+    ...repartido,
     por_categoria: somarPorCategoria(linhasGasto),
     por_categoria_receitas: somarPorCategoria(linhasReceita, { padrao: 'Outros' }),
     por_membro: Object.entries(porMembro)
@@ -130,7 +142,7 @@ async function calcularResumo({ grupoId, mes, criadoPorId } = {}) {
  * o gráfico anual divergir do card do mês, que é a classe de bug mais cara
  * desta base.
  *
- * UMA query pro ano inteiro (não 12): a linha traz `data`, e o agrupamento é
+ * UMA leitura pro ano inteiro (não 12, e em páginas de 1.000): a linha traz `data`, e o agrupamento é
  * feito em memória.
  */
 async function calcularResumoAnual({ grupoId, ano, criadoPorId } = {}) {
@@ -138,13 +150,18 @@ async function calcularResumoAnual({ grupoId, ano, criadoPorId } = {}) {
     mes: i + 1, receitas: 0, gastos: 0, saldo: 0,
   }));
 
-  let q = supabase.from('transacoes')
-    .select('tipo, categoria, valor, data, criado_por, transferencia')
-    .eq('grupo_id', grupoId)
-    .gte('data', `${ano}-01-01`).lt('data', `${Number(ano) + 1}-01-01`);
-  if (criadoPorId) q = q.eq('criado_por', criadoPorId);
-  q = await require('./arquivadas').filtrar(q, {});
-  const { data: rows } = await q;
+  // ⚠️ EM PÁGINAS (lerTudo): o Supabase corta em 1.000 linhas sem avisar, e 30
+  // grupos passavam disso no ano. ⚠️ `ignorar_em` também FALTAVA aqui: o
+  // lançamento "não considerar" saía do mês e voltava a contar no ano.
+  const semArquivadas = await require('./arquivadas').suportado();
+  const rows = await lerTudo(() => {
+    let q = supabase.from('transacoes')
+      .select('tipo, categoria, valor, data, transferencia, ignorar_em')
+      .eq('grupo_id', grupoId)
+      .gte('data', `${ano}-01-01`).lt('data', `${Number(ano) + 1}-01-01`);
+    if (criadoPorId) q = q.eq('criado_por', criadoPorId);
+    return semArquivadas ? q.is('arquivada_por', null) : q;
+  });
 
   (rows || []).forEach((r) => {
     if (ehTransferencia(r)) return;
