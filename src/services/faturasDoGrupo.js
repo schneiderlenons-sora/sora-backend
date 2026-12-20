@@ -15,6 +15,7 @@ const { faturasAtrasadas } = require('./faturaAtrasada');
 const { competenciaAtual, cicloPorCompetencia, competenciaVizinha, hojeSP } = require('./cicloFatura');
 const { valorExibido, statusDoManual } = require('./faturaVista');
 const { lerPrevistas: parcelasPrevistasDe } = require('./parcelasPrevistas');
+const { aReceberPorFatura } = require('./parteNaFatura');
 const { mapEmOrdem, memoPorRequisicao } = require('./emParalelo');
 const {
   normalizarMoeda, moedaBaseDoGrupo, taxasParaBase, taxaEntre, cartaoForaDaBase, motivoCartaoForaDaBase,
@@ -88,12 +89,22 @@ async function faturasDoGrupo(grupoId, { offset = 0 } = {}) {
       return data || [];
     } catch { return []; /* tolerante à 096 */ }
   };
-  const [{ baseGrupo, tabelaCartoes }, rollovers] = await Promise.all([
+  // Quem dividiu compras e ainda deve em cada fatura (migration 206). Mesma conta
+  // da tela "Divididos". Informativo: se falhar, a fatura sai inteira, como sempre.
+  const lerAReceber = async () => {
+    if (!(cartoes || []).length) return new Map();
+    try {
+      const { pessoas } = await require('./divisoesLista').carregar({ grupoId, hoje });
+      return aReceberPorFatura(pessoas);
+    } catch (e) { console.warn('[faturas] divisões não lidas:', e.message); return new Map(); }
+  };
+  const [{ baseGrupo, tabelaCartoes }, rollovers, aReceber] = await Promise.all([
     (async () => {
       const base = await moedaBaseDoGrupo(grupoId);
       return { baseGrupo: base, tabelaCartoes: await tabelaDosCartoes(cartoes, base) };
     })(),
     lerRollovers(),
+    lerAReceber(),
   ]);
 
   // As parcelas previstas do mesmo cartão e competência são lidas por
@@ -200,6 +211,10 @@ async function faturasDoGrupo(grupoId, { offset = 0 } = {}) {
       // Entra no card "Previstos do mês"? (migration 123). Sem a coluna,
       // `undefined !== false` → true, que é o padrão desejado.
       nos_previstos: c.nos_previstos !== false,
+      // Compras divididas: quem ainda deve nesta fatura, e se os previstos contam
+      // só a parte da pessoa (migration 233). Ver services/parteNaFatura.js.
+      previstos_minha_parte: c.previstos_minha_parte === true,
+      ...(aReceber.has(`${c.id}:${competencia}`) ? { a_receber: aReceber.get(`${c.id}:${competencia}`) } : {}),
     };
   });
 

@@ -169,6 +169,7 @@
     "eval:humor": "node evals/humorRegistro.eval.js",
     "eval:divisao-compra": "node evals/divisaoCompra.eval.js",
     "eval:divisoes-lista": "node evals/divisoesLista.eval.js",
+    "eval:parte-na-fatura": "node evals/parteNaFatura.eval.js",
     "eval:texto-entrada": "node evals/textoEntrada.eval.js",
     "eval:widget-dia": "node evals/widgetDia.eval.js",
     "eval:widget-fase4": "node evals/widgetFase4.eval.js",

@@ -16,6 +16,7 @@
 // =============================================================================
 
 const { proximoVencimento } = require('./vencimentoDivida');
+const { usaMinhaParte, valorNoPrevisto } = require('./parteNaFatura');
 const { venceHoje, ultimoDiaDoMes } = require('./frequenciaRecorrencia');
 
 const cent = (n) => Math.round((Number(n) || 0) * 100) / 100;
@@ -168,13 +169,14 @@ function previstosRestantesDoMes({ recorrencias, dividas, faturas, agora } = {})
     }));
 
   const fats = (faturas || [])
-    .filter((f) => Number(f.restante) > 0.01 && f.nos_previstos !== false
-      && aindaVemNoMes({ tipo: 'Gasto', valor: Number(f.restante), dia_vencimento: 0, venc: f.venc ? String(f.venc) : undefined }, ag))
+    // `valorNoPrevisto`: a fatura inteira, ou só a parte da pessoa (migration 233).
+    .filter((f) => valorNoPrevisto(f) > 0.01 && f.nos_previstos !== false
+      && aindaVemNoMes({ tipo: 'Gasto', valor: valorNoPrevisto(f), dia_vencimento: 0, venc: f.venc ? String(f.venc) : undefined }, ag))
     .map((f) => ({
       chave: `fat:${f.cartao_id}`,
-      titulo: `Fatura ${f.nome || 'do cartão'}`,
+      titulo: `Fatura ${f.nome || 'do cartão'}${usaMinhaParte(f) ? ' (sua parte)' : ''}`,
       tipo: 'Gasto',
-      valor: Number(f.restante) || 0,
+      valor: valorNoPrevisto(f),
       dia: parseInt(String(f.venc || '').slice(8, 10), 10) || 0,
       variavel: false,
       origem: 'Fatura de cartão',

@@ -288,7 +288,7 @@ router.put('/:id', auth, exigirPermissao('admin', 'escrita'), async (req, res) =
     const {
       nome, tipo, saldo, limite, cheque_especial,
       dia_fechamento, dia_vencimento, bandeira, ultimos4, nos_previstos, moeda,
-      conta_pagamento_id, fechamento_dia_proxima,
+      conta_pagamento_id, fechamento_dia_proxima, previstos_minha_parte,
     } = req.body;
 
     const nomeNovo = typeof nome === 'string' ? nome.trim().slice(0, 60) : null;
@@ -319,6 +319,14 @@ router.put('/:id', auth, exigirPermissao('admin', 'escrita'), async (req, res) =
     if (ultimos4 !== undefined)        patch.ultimos4 = ultimos4 || null;
     // Tirar/colocar a fatura no card "Previstos do mês" (migration 123).
     if (nos_previstos !== undefined)   patch.nos_previstos = !!nos_previstos;
+    // Compras divididas: os previstos contam a fatura inteira ou só a parte da
+    // pessoa (migration 233).
+    if (previstos_minha_parte !== undefined) {
+      if (typeof previstos_minha_parte !== 'boolean' || atual.tipo !== 'Crédito') {
+        return res.status(400).json({ erro: 'Essa opção é só para cartão de crédito.' });
+      }
+      patch.previstos_minha_parte = previstos_minha_parte;
+    }
     if (dia_fechamento !== undefined)  patch.dia_fechamento = dia_fechamento || null;
     if (dia_vencimento !== undefined)  patch.dia_vencimento = dia_vencimento || null;
     // Data corrigida à mão vira a palavra final pro sync do OF (migration 114).
@@ -381,6 +389,9 @@ router.put('/:id', auth, exigirPermissao('admin', 'escrita'), async (req, res) =
     // 123 (nos_previstos): tenta com tudo e refaz só com o essencial.
     // ⚠️ A conta de pagamento NÃO entra no refazer-sem-a-coluna: se ela foi
     // pedida e a 170 não rodou, o certo é dizer isso, e não fingir que salvou.
+    if (error && patch.previstos_minha_parte !== undefined && /previstos_minha_parte/i.test(error.message || '')) {
+      return res.status(400).json({ erro: 'Esta opção ainda está sendo liberada. Tente de novo em alguns minutos.' });
+    }
     if (error && patch.fechamento_dia_proxima !== undefined && /fechamento_dia_proxima/i.test(error.message || '')) {
       return res.status(400).json({ erro: 'Esta opção ainda está sendo liberada. Tente de novo em alguns minutos.' });
     }
