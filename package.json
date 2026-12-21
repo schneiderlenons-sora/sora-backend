@@ -179,7 +179,8 @@
     "eval:anuidade-fatura-aberta": "node evals/anuidadeFaturaAberta.eval.js",
     "eval:acesso-sem-plano": "node evals/acessoSemPlano.eval.js",
     "eval:divisao-renda": "node evals/divisaoRenda.eval.js",
-    "eval:itens-meta": "node evals/itensMeta.eval.js"
+    "eval:itens-meta": "node evals/itensMeta.eval.js",
+    "eval:consultor-creditos": "node evals/consultorCreditos.eval.js"
   },
   "engines": {
     "node": ">=20.0.0"
