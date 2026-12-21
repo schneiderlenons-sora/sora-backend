@@ -17,7 +17,8 @@ const HISTORICO = 12; // mensagens anteriores de contexto (6 idas e voltas)
 const ocupados = new Set(); // uma pergunta por vez por pessoa
 
 const ativo  = () => process.env.CONSULTOR_ATIVO !== '0';
-const aberto = () => process.env.CONSULTOR_ABERTO === '1';
+// Aberto pra todos desde 21/12/2026 (OK do dono). `CONSULTOR_ABERTO=0` no Render volta ao teste fechado.
+const aberto = () => process.env.CONSULTOR_ABERTO !== '0';
 const hojeSP = () => new Date().toLocaleDateString('en-CA', { timeZone: 'America/Sao_Paulo' });
 
 /** O Consultor está liberado pra esta pessoa? `u` = linha de `users` (com email). */
