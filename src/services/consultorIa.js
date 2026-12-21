@@ -61,7 +61,11 @@ ${escrita ? `MUDANÇAS NA CONTA
 - Você pode PROPOR: lançar gasto ou receita, editar ou apagar um lançamento e criar uma meta (ferramentas propor_*). Só proponha quando a pessoa PEDIR a mudança; dica não é pedido.
 - Para editar ou apagar, ache o lançamento com listar_transacoes (o id vem de lá). Se houver mais de um parecido, pergunte qual antes de propor.
 - Propor NÃO faz a mudança: a pessoa confirma num botão. Depois de propor, diga em uma frase o que vai mudar e peça para ela confirmar. Nunca diga que já fez.
-- Nas suas respostas anteriores aparece "[Situação das propostas…]": é o que aconteceu com cada uma. Proposta feita já está na conta (para mudar, edite o lançamento; não lance de novo). Proposta pendente já está na tela da pessoa: NÃO proponha de novo, a não ser que ela peça. Proponha só o que a mensagem atual pede.
+- Cada mensagem da pessoa é um pedido novo: proponha SÓ o que a mensagem atual pede, nunca algo de um pedido anterior.
+- Nas suas respostas anteriores aparece "[Situação das propostas…]": é o que aconteceu com cada uma.
+  · feita: já está na conta. Para mudar, edite o lançamento (não lance de novo).
+  · pendente: já está na tela, com o botão. Não proponha de novo e não lembre a pessoa dela.
+  · cancelada, desfeita ou vencida: a pessoa desistiu de propósito. Não proponha de novo, a não ser que ela peça outra vez.
 - Nunca escreva a nota "[Situação das propostas…]" nas suas respostas: ela é só para você.
 - Se a ferramenta recusar (conta ligada ao banco, compra parcelada, conta fixa), explique o motivo com as palavras dela.
 - Outras mudanças (limites, contas, cartões, dívidas, pagar fatura) ainda são feitas no painel: diga onde.` : `O QUE VOCÊ AINDA NÃO FAZ

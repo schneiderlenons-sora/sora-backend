@@ -52,6 +52,23 @@ eq(!!A.bloqueio({ transferencia: true }, { apagar: true }), true, 'apagar uma po
 eq(!!A.diffEdicao({ ...tx, transferencia: true }, { valor: 30 }, {}).erro, true, 'transferência: valor não muda');
 eq(A.diffEdicao({ ...tx, transferencia: true }, { descricao: 'Reserva' }, {}).patch, { observacao: 'Reserva' }, 'transferência: descrição pode');
 
+// Mesma mudança proposta de novo
+const agora = Date.parse('2026-12-21T12:00:00Z'); const depois = '2026-12-21T12:20:00Z'; const antes = '2026-12-21T11:50:00Z';
+eq(A.repeticao([], agora), null, 'nunca proposta: pode');
+eq(A.repeticao([{ estado: 'pendente', expira_em: depois }], agora), 'pendente', 'ainda na tela: não repete');
+eq(A.repeticao([{ estado: 'pendente', expira_em: antes }], agora), null, 'pendente vencida: pode propor de novo');
+eq(A.repeticao([{ estado: 'desfeita' }], agora), 'desfeita', 'desfeita há pouco: só se pedir de novo');
+eq(A.repeticao([{ estado: 'cancelada' }], agora), 'cancelada', 'cancelada há pouco: só se pedir de novo');
+eq(A.repeticao([{ estado: 'cancelada', erro: 'expirou' }], agora), null, 'vencida (marcada cancelada): pode');
+eq(A.repeticao([{ estado: 'feita' }], agora), null, 'feita: lançar igual de novo é outro lançamento');
+eq(A.pedeDeNovo('apagar_lancamento', 'pensando bem, apaga sim aquele lançamento'), true, 'apaga de novo');
+eq(A.pedeDeNovo('apagar_lancamento', 'cria uma meta de viagem de 100 reais'), false, 'pedido de meta não reapaga');
+eq(A.pedeDeNovo('apagar_lancamento', 'quanto eu gastei esse mês?'), false, 'pergunta não reapaga');
+eq(A.pedeDeNovo('lancar', 'lança de novo aquele 1 real'), true, 'lança de novo');
+eq(A.pedeDeNovo('editar_lancamento', 'troca a categoria pra lazer'), true, 'troca de novo');
+eq(A.pedeDeNovo('criar_meta', 'quanto falta pra minha dívida?'), false, 'pergunta não recria meta');
+eq(A.FERRAMENTAS_ESCRITA.some((f) => 'pedido_de_novo' in f.inputSchema.properties), false, 'a IA não decide se é pedido de novo');
+
 // As ferramentas são só de PROPOSTA
 eq(A.FERRAMENTAS_ESCRITA.every((f) => f.name.startsWith('propor_')), true, 'toda ferramenta de escrita é propor_*');
 eq(A.FERRAMENTAS_ESCRITA.every((f) => /Não grava nada/.test(f.description)), true, 'toda descrição avisa que não grava');

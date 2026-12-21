@@ -26,6 +26,7 @@ const interna = () => require('./chamadaInterna');
 
 const PRAZO_CONFIRMAR_MIN = 30;
 const PRAZO_DESFAZER_H = 24;
+const PRAZO_REPETIR_H = 3;   // mesma mudança cancelada/desfeita: não volta sozinha por 3 h
 const VALOR_MAX = 10_000_000;
 
 // ── Regras puras (eval) ──────────────────────────────────────────────────────
@@ -179,6 +180,32 @@ const FERRAMENTAS_ESCRITA = [
   },
 ];
 
+// A mensagem ATUAL pede esse tipo de mudança? (Medido: deixar a IA dizer "a
+// pessoa pediu de novo" não serve — ela marcava isso sozinha.)
+const VERBO = {
+  lancar: /\b(lan[cç]\w*|registr\w*|anot\w*|adicion\w*|inclu\w*|coloc\w*|bot\w*|gastei|paguei|recebi|ganhei)\b/i,
+  editar_lancamento: /\b(mud\w*|troc\w*|edit\w*|alter\w*|corrig\w*|ajust\w*|renome\w*|pass\w*|mov\w*|coloc\w*|bot\w*)\b/i,
+  apagar_lancamento: /\b(apag\w*|exclu\w*|remov\w*|delet\w*|tir\w*|elimin\w*|some\b|sumi\w*)\b/i,
+  criar_meta: /\b(meta|objetivo|cri\w*)\b/i,
+};
+function pedeDeNovo(tipo, mensagem) {
+  return !!VERBO[tipo] && VERBO[tipo].test(String(mensagem || ''));
+}
+
+/**
+ * A mesma mudança (mesmo resumo — o id não serve: apagar e desfazer recria o
+ * lançamento com outro id) já foi proposta há pouco? O prompt sozinho não
+ * segurou: a IA repropunha a exclusão que a pessoa tinha acabado de desfazer.
+ * → 'pendente' (já está na tela) | 'cancelada' | 'desfeita' | null
+ */
+function repeticao(anteriores, agoraMs) {
+  const a = (anteriores || [])[0];
+  if (!a) return null;
+  if (a.estado === 'pendente' && new Date(a.expira_em).getTime() > agoraMs) return 'pendente';
+  if (a.estado === 'cancelada' && a.erro === 'expirou') return null;
+  return a.estado === 'cancelada' || a.estado === 'desfeita' ? a.estado : null;
+}
+
 // ── Leituras de apoio ────────────────────────────────────────────────────────
 async function contasDoGrupo(grupoId) {
   const { data, error } = await db().from('wallets').select('*').eq('grupo_id', grupoId);
@@ -300,6 +327,17 @@ async function montarProposta(nome, a, ctxA) {
 async function propor(nome, args, ctxA) {
   const p = await montarProposta(nome, args || {}, ctxA);
   if (p.erro) return { erro: true, texto: JSON.stringify({ proposta_criada: false, motivo: p.erro }) };
+  const { data: anteriores } = await db().from('consultor_acoes').select('estado, erro, expira_em')
+    .eq('user_id', ctxA.userId).eq('tipo', p.tipo).eq('resumo', p.resumo)
+    .gt('created_at', new Date(Date.now() - PRAZO_REPETIR_H * 3600_000).toISOString())
+    .order('created_at', { ascending: false }).limit(1);
+  const rep = repeticao(anteriores, Date.now());
+  if (rep === 'pendente') {
+    return { erro: true, texto: JSON.stringify({ proposta_criada: false, motivo: 'Essa mesma proposta já está na tela da pessoa, esperando a confirmação. Não proponha de novo e não fale dela.' }) };
+  }
+  if (rep && !pedeDeNovo(p.tipo, ctxA.pergunta)) {
+    return { erro: true, texto: JSON.stringify({ proposta_criada: false, motivo: `A pessoa ${rep === 'desfeita' ? 'desfez' : 'cancelou'} essa mudança há pouco e a mensagem atual não pede isso. Não proponha e não fale dessa mudança: responda só ao que ela pediu agora.` }) };
+  }
   const { data, error } = await db().from('consultor_acoes').insert({
     user_id: ctxA.userId, grupo_id: ctxA.grupoId, tipo: p.tipo, params: p.params, resumo: p.resumo,
     canal: ctxA.canal || 'painel',
@@ -434,5 +472,5 @@ async function propostasAbertas(userId) {
 module.exports = {
   FERRAMENTAS_ESCRITA, PRAZO_CONFIRMAR_MIN, PRAZO_DESFAZER_H,
   acharConta, limparLancamento, diffEdicao, bloqueio, dataBR, norm,
-  montarProposta, propor, confirmar, cancelar, desfazer, resumoDasAcoes, propostasAbertas,
+  montarProposta, propor, repeticao, pedeDeNovo, confirmar, cancelar, desfazer, resumoDasAcoes, propostasAbertas,
 };

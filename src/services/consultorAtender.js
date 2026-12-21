@@ -70,7 +70,7 @@ async function atender({ u, grupoId, texto, canal = 'painel' }) {
       const fmt = await formatadorDoGrupo(grupoId);
       ctx.acoes = {
         userId: u.id, grupoId, phone: u.phone || null, carteiraPadraoId: u.wallet_padrao_id || null,
-        canal, hoje, fmt, get, propostas: [],
+        canal, hoje, fmt, get, propostas: [], pergunta: texto,
       };
     }
 
@@ -120,8 +120,8 @@ async function atender({ u, grupoId, texto, canal = 'painel' }) {
 // novo em vez de editar. Anexa o que aconteceu com cada proposta.
 const ESTADO_PRA_IA = {
   pendente: 'ainda aguardando a pessoa confirmar', executando: 'sendo feita agora',
-  feita: 'CONFIRMADA pela pessoa e FEITA', cancelada: 'cancelada pela pessoa (nada mudou)',
-  desfeita: 'feita e depois DESFEITA pela pessoa', erro: 'deu erro (nada mudou)', expirada: 'venceu sem confirmação (nada mudou)',
+  feita: 'CONFIRMADA pela pessoa e FEITA', cancelada: 'a pessoa CANCELOU de propósito: não quer essa mudança (nada mudou)',
+  desfeita: 'feita e depois a pessoa DESFEZ de propósito: não quer mais essa mudança, assunto encerrado', erro: 'deu erro (nada mudou)', expirada: 'venceu sem confirmação (nada mudou)',
 };
 async function comEstadoDasPropostas(msgs, userId) {
   const ids = [...new Set(msgs.flatMap((m) => m.acao_ids || []))];
