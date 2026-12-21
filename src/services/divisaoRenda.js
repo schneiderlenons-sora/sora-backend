@@ -198,7 +198,7 @@ function montarDivisao({ plano, renda, gastos, cats }) {
       usado,
       pct_usado: planejado > 0 ? Math.round((usado / planejado) * 1000) / 10 : (usado > 0 ? 100 : 0),
       restante: cent(planejado - usado),
-      detalhe: (dist.detalhe[p.id] || []).slice(0, 6),
+      detalhe: dist.detalhe[p.id] || [],
     };
   });
   const distribuido = cent(potes.reduce((s, p) => s + p.planejado, 0));
