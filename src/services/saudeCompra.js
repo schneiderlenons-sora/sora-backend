@@ -258,10 +258,15 @@ function avaliarCompra(compra, foto) {
   //   · tem o dinheiro?                    → se não, "não";
   //   · sobra a reserva de 1 mês?          → regra `reserva` (já conta o total);
   //   · o mês já fecha positivo sem ela?   → se não, gastar o guardado é "cuidado".
-  if (doCaixa) {
+  // ⚠️ COMPRA QUE CABE NA SOBRA DO MÊS segue a regra de parcela (21/12/2026):
+  // R$ 800 com sobra de R$ 4.000 se paga com o mês, não com o guardado. Pela
+  // regra do caixa, quem não tem conta cadastrada ouvia "não tem o dinheiro".
+  // E o dinheiro que a pessoa TEM é o caixa MAIS a sobra deste mês.
+  const cabeNaSobra = folga > 0 && total <= folga * MAX_OCUPACAO_FOLGA;
+  if (doCaixa && !cabeNaSobra) {
     regras.ocupacao = true;
     regras.todoMesPositivo = true;
-    regras.temODinheiro = total <= numeros.caixa;
+    regras.temODinheiro = total <= numeros.caixa + Math.max(0, folga);
     regras.mesFechaPositivo = folga > 0;
   }
 

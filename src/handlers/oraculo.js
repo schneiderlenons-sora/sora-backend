@@ -60,7 +60,7 @@ function ymAtras(n) {
 async function lerFoto(grupoId) {
   const hoje = hojeSP();
 
-  const [wRes, rRes, dRes] = await Promise.all([
+  const [wRes, rRes, dRes, cRes] = await Promise.all([
     supabase.from('wallets')
       // ⚠️ `moeda` NO SELECT. Sem ela `normalizarMoeda(undefined)` dá 'BRL' pra
       // toda carteira: a conversão abaixo nunca rodava pra conta estrangeira
@@ -73,7 +73,10 @@ async function lerFoto(grupoId) {
     supabase.from('dividas')
       .select('id, titulo, valor_parcela, parcelas_total, parcelas_pagas, dia_vencimento, status, nos_previstos')
       .eq('grupo_id', grupoId),
+    // Só pra ligar subcategoria à mãe no "onde cortar" (iFood → Delivery).
+    supabase.from('categorias').select('id, nome, parent_id').eq('grupo_id', grupoId),
   ]);
+  if (cRes.error) console.error('🔮 oráculo — categorias:', cRes.error.message);   // sem elas, só não sugere corte
 
   const wallets = (wRes.data || []).filter((w) => !w.arquivada);
   const recs    = rRes.data || [];
@@ -170,13 +173,28 @@ async function lerFoto(grupoId) {
   // (renda e gasto) pra baixo sem significar nada.
   const desde = `${ymAtras(3)}-01`;
   const ate   = `${ymAtras(0)}-01`;
-  const consulta = (cols) => supabase.from('transacoes').select(cols)
-    .eq('grupo_id', grupoId).gte('data', desde).lt('data', ate);
+  // ⚠️ EM PÁGINAS: o servidor corta cada consulta em 1.000 linhas, e 4 grupos
+  // passam disso em 3 meses (medido 21/12/2026: até 1.493). Sem paginar, o
+  // gasto mediano saía de parte dos lançamentos e o Oráculo via sobra a mais.
+  const consulta = async (cols) => {
+    const todas = [];
+    for (let de = 0; de < 20000; de += 1000) {
+      const { data, error } = await supabase.from('transacoes').select(cols)
+        .eq('grupo_id', grupoId).gte('data', desde).lt('data', ate)
+        .order('id').range(de, de + 999);
+      if (error) return { data: todas, error };
+      todas.push(...(data || []));
+      if (!data || data.length < 1000) break;
+    }
+    return { data: todas, error: null };
+  };
   let { data: txs, error: eTx } = await consulta('tipo, valor, data, transferencia, categoria, ignorar_em');
   if (eTx && /ignorar_em/i.test(eTx.message || '')) ({ data: txs } = await consulta('tipo, valor, data, transferencia, categoria'));
+  else if (eTx) console.error('🔮 oráculo — transações:', eTx.message);
 
   const { ehAjusteSaldo } = require('../services/categorizar');
   const porMes = {};
+  const porCategoria = {};
   for (const t of txs || []) {
     if (t.transferencia) continue;             // transferência não é renda nem gasto
     if (t.ignorar_em) continue;                // "não considerar" e a conta da empresa
@@ -184,7 +202,10 @@ async function lerFoto(grupoId) {
     const ym = String(t.data).slice(0, 7);
     porMes[ym] = porMes[ym] || { receita: 0, gasto: 0 };
     if (t.tipo === 'Recebimento') porMes[ym].receita += cent(t.valor);
-    else if (t.tipo === 'Gasto')  porMes[ym].gasto   += cent(t.valor);
+    else if (t.tipo === 'Gasto') {
+      porMes[ym].gasto += cent(t.valor);
+      if (t.categoria) porCategoria[t.categoria] = (porCategoria[t.categoria] || 0) + cent(t.valor);
+    }
   }
   const meses = Object.keys(porMes).sort();
   const receitaPorMes = meses.map((m) => porMes[m].receita);
@@ -207,6 +228,8 @@ async function lerFoto(grupoId) {
     cartoes,
     parcelasFuturasTotal,
     faturasEmDia,
+    // Média mensal das categorias que dá pra reduzir (services/valeAPena).
+    gastosCortaveis: require('../services/valeAPena').gastosCortaveis(porCategoria, cRes.data || [], meses.length),
   };
 }
 
@@ -289,7 +312,9 @@ function montarMensagem(compra, r) {
   if (r.veredito === 'pode') {
     linhas.push(
       `${alvo.charAt(0).toUpperCase()}${alvo.slice(1)} cabe. `
-      + (n.ocupacao != null
+      + (r.regras && r.regras.temODinheiro === true
+        ? 'Você tem o dinheiro e a reserva de um mês continua intacta'
+        : n.ocupacao != null
         ? `A parcela ocupa ${pct(n.ocupacao)} da sua folga de ${fmt(n.folga)} por mês`
         : `Sobra ${fmt(n.folga)} por mês`)
       + (compra.parcelas > 1 ? ` e todo mês do parcelamento fecha no positivo.` : '.')
@@ -302,6 +327,9 @@ function montarMensagem(compra, r) {
     }
     if (r.regras && !r.regras.reserva) {
       porques.push(`o caixa fica abaixo de um mês de despesa (${fmt(n.reservaAlvo)})`);
+    }
+    if (r.regras && r.regras.mesFechaPositivo === false) {
+      porques.push(`seu mês já fecha no vermelho sem ela (sai ${fmt(n.saida)}, entra ${fmt(n.renda)})`);
     }
     if (r.regras && !r.regras.faturasEmDia) {
       porques.push('você tem fatura vencida em aberto — quitar isso antes sai mais barato que qualquer parcela');
@@ -321,14 +349,52 @@ function montarMensagem(compra, r) {
         ? `hoje seus gastos já consomem tudo que entra (${fmt(n.saida)} de ${fmt(n.renda)})`
         : `a parcela de ${fmt(n.parcela)} é maior que sua folga de ${fmt(n.folga)}`);
     }
-    linhas.push(`Não dá: ${porques.join('; ')}.`);
+    if (r.regras && r.regras.temODinheiro === false) {
+      porques.push(`o valor passa do que você tem nas contas (${fmt(n.caixa)}) somado ao que sobra no mês (${fmt(Math.max(0, n.folga))})`);
+    }
+    linhas.push(`Não dá: ${porques.join('; ') || 'a conta do mês não fecha'}.`);
     if (n.folga > 0 && compra.parcelas > 1) {
       const cabe = Math.floor(n.folga * 0.30 / 100) * 100;
       if (cabe > 0) linhas.push('', `Uma parcela de até ${fmt(cabe)} caberia com folga.`);
     }
   }
 
+  linhas.push(...linhasExtras(r));
   return linhas.join('\n');
+}
+
+const MESES = ['janeiro', 'fevereiro', 'março', 'abril', 'maio', 'junho', 'julho',
+  'agosto', 'setembro', 'outubro', 'novembro', 'dezembro'];
+const mesLongo = (ym) => { const [a, m] = String(ym).split('-').map(Number); return `${MESES[m - 1]} de ${a}`; };
+const juntarE = (xs) => (xs.length <= 1 ? xs.join('') : `${xs.slice(0, -1).join(', ')} e ${xs[xs.length - 1]}`);
+
+/**
+ * O que a aba "Vale a pena?" mostra além do veredito, em poucas linhas.
+ * `r` aqui é a saída de services/valeAPena.analisarForma (tem o veredito do
+ * Oráculo e os extras). Sem extras (r vindo direto do avaliarCompra), nada.
+ */
+function linhasExtras(r) {
+  const out = [];
+  if (r.mesesDeSobra != null && r.mesesDeSobra >= 1 && r.veredito !== 'pode') {
+    const m = Math.round(r.mesesDeSobra * 10) / 10;
+    const meses = `${String(m).replace('.', ',')} ${m === 1 ? 'mês' : 'meses'}`;
+    const metas = r.metas || [];
+    out.push(`⏳ Ela custa ${meses} do que te sobra`
+      + (metas.length === 1 ? ` e atrasa a meta "${metas[0].titulo}" em ~${metas[0].meses} ${metas[0].meses === 1 ? 'mês' : 'meses'}.`
+        : metas.length > 1 ? ` e atrasa suas ${metas.length} metas em ~${metas[0].meses} meses.` : '.'));
+  }
+  if (r.cortes) {
+    out.push(`✂️ *Onde cortar:* ${juntarE(r.cortes.cortes.map((c, i) => `${fmt(c.corte)}${i === 0 ? ' a menos' : ''} em ${c.nome}`))} por mês, e a parcela cabe na sua sobra.`);
+  }
+  if (r.vistaHoje) {
+    out.push('💡 Você já tem esse dinheiro guardado acima da reserva de um mês: pagando à vista, a compra não pesa no seu mês'
+      + (r.vistaHoje.economia > 0 ? ` e você não paga ${fmt(r.vistaHoje.economia)} de juros.` : '.'));
+  } else if (r.guardar && !r.guardar.longe) {
+    out.push(`🐷 Guardando ${fmt(r.guardar.porMes)} por mês, você compra à vista em ${mesLongo(r.guardar.quando)}`
+      + (r.guardar.jaTem > 0 ? ` (já contando ${fmt(r.guardar.jaTem)} que você tem acima da reserva).` : '.'));
+  }
+  if (r.tier === 'veredito') out.push('📊 Simulação completa, com juros e metas: forsora.com/vale-a-pena');
+  return out.length ? ['', ...out] : [];
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -369,13 +435,45 @@ async function capturaOraculo(mensagem, ctx) {
     .sort((a, b) => (b.limite - b.faturaAberta - b.parcelasFuturas)
                   - (a.limite - a.faturaAberta - a.parcelasFuturas))[0] || null;
 
-  const r = avaliarCompra(compra, {
+  const dados = {
     renda: foto.renda,
     saida: foto.saida,
     caixa: foto.caixa,
     cartao,
     faturasEmDia: foto.faturasEmDia,
+  };
+
+  // ⚠️ A MESMA CONTA DA ABA "Vale a pena?" (services/valeAPena), pra a pessoa
+  // não ouvir uma coisa no WhatsApp e ver outra no painel (21/12/2026).
+  // Diferenças só do que a frase não diz: juros (o WhatsApp conta sem juros —
+  // "10x de 500" é o que a pessoa vai pagar) e à vista no crédito, que a frase
+  // diz ("no cartão") e a aba não pergunta. À vista sem cartão sai do caixa.
+  const va = require('../services/valeAPena');
+  const montada = va.montarCompra({
+    preco: compra.total,
+    forma: compra.parcelas > 1 ? 'parcelado' : 'vista',
+    parcelas: compra.parcelas,
+    juros: 'nao',
   });
+  let r;
+  if (montada.ok) {
+    const { data: metas, error: eMetas } = await supabase.from('metas')
+      .select('id, titulo, icone, valor_objetivo, valor_atual, data_alvo, status')
+      .eq('grupo_id', user.grupo_ativo).neq('status', 'arquivado');
+    if (eMetas) console.error('🔮 oráculo — metas:', eMetas.message);   // sem metas segue
+    r = va.analisarForma(montada.compra, dados, {
+      hojeYM: hojeSP().slice(0, 7),
+      noCartao: compra.noCartao !== false,
+      vistaNoCartao: compra.noCartao === true,
+      gastos: foto.gastosCortaveis || [],
+      metas: (metas || []).filter((m) => m.status !== 'concluida').map((m) => ({
+        id: m.id, titulo: m.titulo, icone: m.icone, data_alvo: m.data_alvo,
+        valor_objetivo: cent(m.valor_objetivo), valor_atual: cent(m.valor_atual),
+      })),
+    });
+  } else {
+    r = avaliarCompra(compra, dados);   // valor fora do que a aba simula: a regra pura
+  }
 
   const texto = montarMensagem(compra, r);
 

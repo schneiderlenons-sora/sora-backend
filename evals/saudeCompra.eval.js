@@ -230,6 +230,15 @@ console.log('── 5. critério conservador ──');
   eq(pix(R(25000)).regras.temODinheiro, false, 'doCaixa: a regra que falhou é a do dinheiro');
   eq(pix(R(1000), { saida: calcularSaida(R(9000), R(9000)) }).veredito, 'cuidado',
     'doCaixa: mês já negativo (sai 9.000, entra 8.000) = cuidado, mesmo com o dinheiro guardado');
+  // ⚠️ Sem dinheiro nas contas, mas cabendo no mês (21/12/2026): pagar do que
+  // sobra ESTE mês. R$ 800 com sobra de 4.000 e caixa zero era "não" ("não tem o
+  // dinheiro") — e é exatamente o que uma parcela de 800 passaria.
+  eq(pix(R(800), { caixa: 0 }).veredito, 'cuidado', 'doCaixa: 800 cabe em 30% da sobra; sem caixa só fura a reserva = cuidado');
+  eq(pix(R(800), { caixa: 0 }).regras.temODinheiro, undefined, 'doCaixa: compra que cabe na sobra segue a regra de parcela');
+  eq(pix(R(800)).veredito, 'pode', 'doCaixa: 800 na sobra, com 20.000 guardados = pode');
+  eq(pix(R(3000), { caixa: 0 }).veredito, 'cuidado', 'doCaixa: 3.000 cabe no caixa (0) + sobra do mês (4.000) = cuidado, não não');
+  eq(pix(R(3000), { caixa: 0 }).regras.temODinheiro, true, 'doCaixa: o dinheiro do mês conta');
+  eq(pix(R(5000), { caixa: 0 }).veredito, 'nao', 'doCaixa: 5.000 passa de caixa (0) + sobra (4.000) = não');
 
   // ⚠️ Fatura vencida NUNCA vira "pode comprar". A conta pode fechar na
   // planilha e a pessoa estar atrasada hoje — a resposta se contradiria

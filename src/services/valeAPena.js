@@ -203,6 +203,88 @@ function ateQuantoCabe(compra, numeros) {
   return Math.max(0, Math.floor(livre / 1000) * 1000);
 }
 
+// ── Onde cortar ─────────────────────────────────────────────────────────────
+// Categorias de gasto que dá pra REDUZIR sem mexer no essencial. Nome-pai
+// (todas as filhas entram, ex.: iFood → Delivery) ou nome solto (a filha
+// sozinha: Restaurante sim, Supermercado não). Comparação sem acento e sem o
+// emoji que as categorias antigas trazem no nome ("🛒 Supermercado").
+// ⚠️ Fora de propósito: Outros, Pix enviado, Transferências, Moradia, Saúde,
+// Educação, Financeiro — ou não se sabe o que é, ou não é corte, é escolha de vida.
+const CORTAVEIS_PAI = ['delivery', 'lazer', 'compras', 'encomendas', 'autocuidado', 'assinaturas'];
+const CORTAVEIS_SOLTA = ['restaurante', 'restaurantes', 'lanches', 'cafe', 'bar', 'bares', 'uber', '99', 'taxi'];
+const MAX_CORTE = 0.30;          // reduzir, não zerar: 30% do que a pessoa gasta ali
+const MIN_CATEGORIA = 50_00;     // abaixo de R$ 50/mês não vale a sugestão
+const MAX_CORTES = 4;
+
+const semEmoji = (s) => String(s || '').replace(/^[^\p{L}\p{N}]+/u, '').trim();
+const chave = (s) => semEmoji(s).normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+
+/**
+ * Média mensal das categorias cortáveis.
+ *
+ * @param {object} porCategoria { 'nome como está na transação': centavos no período }
+ * @param {Array}  categorias   linhas de `categorias` do grupo { id, nome, parent_id }
+ * @param {number} meses        quantos meses o período cobre
+ * @returns {Array<{ nome, media }>} da maior pra menor
+ */
+function gastosCortaveis(porCategoria, categorias, meses) {
+  if (!(meses > 0)) return [];
+  const porId = new Map((categorias || []).map((c) => [c.id, c]));
+  const paiDe = new Map();
+  for (const c of categorias || []) {
+    const pai = c.parent_id ? porId.get(c.parent_id) : null;
+    if (!paiDe.has(chave(c.nome)) || pai) paiDe.set(chave(c.nome), pai ? semEmoji(pai.nome) : null);
+  }
+  const soma = new Map();
+  for (const [nome, valor] of Object.entries(porCategoria || {})) {
+    const k = chave(nome);
+    const pai = paiDe.get(k);
+    let grupo = null;
+    if (pai && CORTAVEIS_PAI.includes(chave(pai))) grupo = pai;
+    else if (CORTAVEIS_PAI.includes(k) || CORTAVEIS_SOLTA.includes(k)) grupo = semEmoji(nome);
+    if (!grupo || !(valor > 0)) continue;
+    soma.set(chave(grupo), { nome: soma.get(chave(grupo))?.nome || grupo, total: (soma.get(chave(grupo))?.total || 0) + valor });
+  }
+  return [...soma.values()]
+    .map((g) => ({ nome: g.nome, media: Math.round(g.total / meses) }))
+    .sort((a, b) => b.media - a.media);
+}
+
+/**
+ * Quanto cortar, e onde, pra parcela caber na sobra (30%).
+ *
+ * ⚠️ SÓ VALE QUANDO A SAÍDA VEM DO HISTÓRICO. A saída é o maior entre as contas
+ * fixas e o gasto mediano; se as contas fixas mandam, cortar o iFood não muda
+ * a conta — e a Sora prometeria um "pode" que não vem. O corte também não
+ * pode passar do que o histórico tem acima das fixas (`capacidade`).
+ * Só no parcelado e só quando o que falha é a sobra: limite de cartão e
+ * fatura vencida não se resolvem cortando delivery.
+ *
+ * @returns {null | { falta, cortes: [{ nome, media, corte }], total }}
+ */
+function ondeCortar(compra, r, saida, gastos) {
+  if (!compra || compra.forma !== 'parcelado' || !r || r.tier !== 'veredito' || !r.regras) return null;
+  if (r.regras.ocupacao || !r.regras.cartao) return null;
+  const falta = Math.ceil(compra.parcela / MAX_OCUPACAO_FOLGA) - r.numeros.folga;
+  if (!(falta > 0)) return null;
+  const capacidade = saida && saida.fonte === 'historico'
+    ? (saida.historico || 0) - (saida.compromissos || 0) : 0;
+  if (capacidade < falta) return null;
+
+  let resta = falta;
+  const cortes = [];
+  for (const g of (gastos || []).filter((x) => x.media >= MIN_CATEGORIA)) {
+    if (resta <= 0 || cortes.length >= MAX_CORTES) break;
+    const teto = Math.floor((g.media * MAX_CORTE) / 1000) * 1000;   // múltiplo de R$ 10
+    if (teto <= 0) continue;
+    const corte = Math.min(teto, Math.ceil(resta / 1000) * 1000);
+    cortes.push({ nome: g.nome, media: g.media, corte });
+    resta -= corte;
+  }
+  if (resta > 0) return null;          // cortar 30% não basta: o caminho é outro
+  return { falta, cortes, total: cortes.reduce((s, c) => s + c.corte, 0) };
+}
+
 const PESO = { pode: 3, cuidado: 2, nao: 1 };
 
 /**
@@ -210,10 +292,14 @@ const PESO = { pode: 3, cuidado: 2, nao: 1 };
  *
  * @param {object} compra   saída de montarCompra
  * @param {object} foto     { renda, saida, caixa, cartao, faturasEmDia } (lerFoto + cartão escolhido)
- * @param {object} extras   { metas, hojeYM, noCartao }
+ * @param {object} extras   { metas, hojeYM, noCartao, vistaNoCartao, gastos }
+ *   vistaNoCartao: à vista NO CRÉDITO (o WhatsApp sabe pela frase) — confere o
+ *   limite e não sai do caixa. A aba pergunta Pix/débito, então não manda.
+ *   gastos: gastosCortaveis(...) — o lerFoto já devolve.
  */
 function analisarForma(compra, foto, extras) {
-  const noCartao = compra.forma === 'parcelado' ? extras.noCartao !== false && !!foto.cartao : false;
+  const vistaNoCartao = compra.forma === 'vista' && extras.vistaNoCartao === true && !!foto.cartao;
+  const noCartao = compra.forma === 'parcelado' ? extras.noCartao !== false && !!foto.cartao : vistaNoCartao;
   const r = avaliarCompra(
     {
       // ⚠️ No cartão, parcelado com juros trava o TOTAL financiado no limite.
@@ -222,7 +308,7 @@ function analisarForma(compra, foto, extras) {
       parcelas: compra.parcelas,
       noCartao,
       // À vista na aba é Pix/débito: sai do caixa, não da sobra do mês.
-      doCaixa: compra.forma === 'vista',
+      doCaixa: compra.forma === 'vista' && !vistaNoCartao,
     },
     { ...foto, cartao: noCartao ? foto.cartao : null },
   );
@@ -249,6 +335,7 @@ function analisarForma(compra, foto, extras) {
     guardar: comVeredito && r.veredito !== 'pode'
       ? planoDeGuardar(compra.preco, n.folga, extras.hojeYM, n.caixa - n.reservaAlvo) : null,
     ateQuanto: comVeredito ? ateQuantoCabe(compra, n) : null,
+    cortes: comVeredito ? ondeCortar(compra, r, foto.saida, extras.gastos) : null,
     // ⚠️ Parcelado que não passa, mas o dinheiro JÁ ESTÁ nas contas acima da
     // reserva: o caminho é pagar à vista hoje (e não "guarde por N meses",
     // que nem aparece — não falta nada pra guardar). Só com o mês fechando
@@ -314,6 +401,8 @@ module.exports = {
   ateQuantoCabe,
   rendaConhecida,
   somarMeses,
+  gastosCortaveis,
+  ondeCortar,
   TAXA_SUPOSTA,
   MAX_PARCELAS,
 };

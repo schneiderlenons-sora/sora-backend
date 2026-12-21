@@ -11,7 +11,7 @@
 const {
   analisar, analisarForma, montarCompra, parcelaPrice, taxaImplicita,
   comprometimento, mesesDeSobra, atrasoDasMetas, planoDeGuardar, ateQuantoCabe,
-  rendaConhecida, somarMeses, TAXA_SUPOSTA,
+  rendaConhecida, somarMeses, TAXA_SUPOSTA, gastosCortaveis, ondeCortar,
 } = require('../src/services/valeAPena');
 const { avaliarCompra } = require('../src/services/saudeCompra');
 
@@ -255,6 +255,56 @@ console.log('── 9. renda conhecida ──');
   eq(rendaConhecida({ valor: null }, { valor: R(4000) }), false, 'sem renda');
   eq(rendaConhecida({ valor: R(50) }, { valor: R(4000) }), false, 'renda de 50 contra saída de 4.000 é renda desconhecida');
   eq(rendaConhecida({ valor: R(3000) }, { valor: 0 }), true, 'sem saída conhecida, a renda vale');
+}
+
+// ── 10. Onde cortar ─────────────────────────────────────────────────────────
+console.log('── 10. onde cortar ──');
+{
+  const cats = [
+    { id: 1, nome: 'Delivery', parent_id: null }, { id: 2, nome: 'iFood', parent_id: 1 },
+    { id: 3, nome: 'Alimentação', parent_id: null }, { id: 4, nome: 'Restaurante', parent_id: 3 },
+    { id: 5, nome: 'Supermercado', parent_id: 3 }, { id: 6, nome: 'Transporte', parent_id: null },
+    { id: 7, nome: 'Uber', parent_id: 6 }, { id: 8, nome: 'Encomendas', parent_id: null },
+    { id: 9, nome: 'Amazon', parent_id: 8 },
+  ];
+  const g = gastosCortaveis({
+    'iFood': R(900), '🛵 Delivery': R(300), 'Restaurante': R(600), 'Supermercado': R(1500),
+    'Pix enviado': R(500), 'Uber': R(150), 'Amazon': R(300), 'Mercado': R(100),
+  }, cats, 3);
+  eq(g.map((x) => x.nome).join(','), 'Delivery,Restaurante,Encomendas,Uber',
+    'iFood e "🛵 Delivery" somam em Delivery; Amazon vira Encomendas; mercado, supermercado e Pix ficam fora');
+  eq(g[0].media, R(400), 'média mensal: (900 + 300) / 3');
+  eq(gastosCortaveis({ iFood: R(300) }, cats, 0).length, 0, 'sem meses, sem média');
+
+  // fotoBase: sobra 2.000; fixas 3.000, histórico 4.000 → dá pra cortar até 1.000.
+  const gastos = [{ nome: 'Delivery', media: R(2000) }, { nome: 'Lazer', media: R(1000) }, { nome: 'Compras', media: R(800) }];
+  const parc = montarCompra({ preco: R(9000), forma: 'parcelado', parcelas: 10, juros: 'nao' }).compra;   // 10x de 900
+  const a = analisarForma(parc, fotoBase(), extras({ gastos }));
+  eq(a.veredito, 'cuidado', '900 de parcela numa sobra de 2.000 (45%) = cuidado');
+  eq(a.cortes && a.cortes.falta, R(1000), 'precisa de 3.000 de sobra pra 900 caber em 30%: faltam 1.000');
+  eq(a.cortes && a.cortes.cortes.map((c) => c.corte).join(','), [R(600), R(300), R(100)].join(','),
+    'corta até 30% de cada, do maior pro menor, e só o que falta no último');
+  eq(a.cortes && a.cortes.total, R(1000), 'o total cobre a falta');
+  const depois = analisarForma(parc, fotoBase({ saida: { valor: R(3000), fonte: 'historico', compromissos: R(3000), historico: R(3000) } }), extras());
+  eq(depois.veredito, 'pode', 'cortando os 1.000, a mesma compra vira pode');
+
+  eq(analisarForma(parc, fotoBase({ saida: { valor: R(4000), fonte: 'compromissos', compromissos: R(4000), historico: R(3500) } }), extras({ gastos })).cortes, null,
+    'saída vinda das contas fixas: cortar delivery não muda a conta, não sugere');
+  eq(analisarForma(parc, fotoBase(), extras({ gastos: [{ nome: 'Delivery', media: R(2000) }] })).cortes, null,
+    '30% de uma categoria só não cobre: não sugere corte pela metade');
+  const pequena = montarCompra({ preco: R(5000), forma: 'parcelado', parcelas: 10, juros: 'nao' }).compra;
+  eq(analisarForma(pequena, fotoBase(), extras({ gastos })).cortes, null, 'já é pode: nada a cortar');
+  const semLimite = fotoBase({ cartao: { nome: 'Nubank', limite: R(5000), faturaAberta: 0, parcelasFuturas: 0 } });
+  eq(analisarForma(parc, semLimite, extras({ gastos })).cortes, null, 'o limite não cobre: cortar não resolve');
+  const vista = montarCompra({ preco: R(9000), forma: 'vista' }).compra;
+  eq(analisarForma(vista, fotoBase(), extras({ gastos })).cortes, null, 'à vista não tem parcela pra caber');
+
+  // À vista NO CRÉDITO (o WhatsApp sabe pela frase): confere o limite, não o caixa.
+  const credito = analisarForma(montarCompra({ preco: R(11500), forma: 'vista' }).compra, fotoBase(), extras({ vistaNoCartao: true }));
+  eq(credito.noCartao, true, 'à vista no crédito usa o cartão');
+  eq(credito.regras.cartao, false, 'à vista no crédito: 11.500 passa dos 11.000 livres');
+  eq(credito.veredito, 'nao', 'não cabe no cartão = não');
+  eq(credito.regras.temODinheiro, undefined, 'no crédito não é julgado pelo caixa');
 }
 
 if (falhas.length) {

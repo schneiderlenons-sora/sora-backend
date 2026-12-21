@@ -101,6 +101,7 @@ router.post('/analisar', auth, exigirPlano(...PLANOS), async (req, res) => {
       {
         hojeYM: hojeYM(),
         noCartao: !semCartao,
+        gastos: foto.gastosCortaveis || [],
         metas: (metas || []).filter((m) => m.status !== 'concluida').map((m) => ({
           id: m.id, titulo: m.titulo, icone: m.icone, data_alvo: m.data_alvo,
           valor_objetivo: centavos(m.valor_objetivo), valor_atual: centavos(m.valor_atual),
@@ -122,6 +123,63 @@ router.post('/analisar', auth, exigirPlano(...PLANOS), async (req, res) => {
   } catch (e) {
     console.error('[vale-a-pena] analisar:', e.message);
     res.status(500).json({ erro: 'Não consegui analisar agora. Tente de novo em instantes.' });
+  }
+});
+
+// ── Decidir amanhã ──────────────────────────────────────────────────────────
+// Vira um compromisso de amanhã às 10h na Agenda, com lembrete NA HORA: quem
+// manda o WhatsApp é o JOB 1J, o mesmo dos compromissos (nada de envio novo).
+// ⚠️ Só com o WhatsApp DESTA pessoa cadastrado: sem ele o job cairia no
+// telefone do dono do grupo, e o lembrete de compra iria pra outra pessoa.
+const TITULO_VEREDITO = { pode: 'Pode comprar', cuidado: 'Cabe, mas aperta', nao: 'Eu não compraria agora' };
+
+router.post('/lembrar', auth, exigirPlano(...PLANOS), async (req, res) => {
+  const grupoId = req.authUser.grupoAtivo;
+  if (!grupoId) return res.status(404).json({ erro: 'Conta sem grupo.' });
+  if (!req.authUser.phone) {
+    return res.status(409).json({ erro: 'Cadastre seu WhatsApp em Configurações para receber o lembrete.' });
+  }
+  const b = req.body || {};
+  const item = String(b.item || '').replace(/\s+/g, ' ').trim().slice(0, 60) || 'aquela compra';
+  const preco = centavos(b.preco);
+  const parcelas = Math.round(Number(b.parcelas)) || 1;
+  const parcela = centavos(b.parcela);
+  if (!(preco > 0)) return res.status(400).json({ erro: 'Diga quanto custa.' });
+
+  try {
+    const { formatadorDoGrupo } = require('../services/moeda');
+    const fmt = await formatadorDoGrupo(grupoId);
+    const reais = (c) => fmt(c / 100);
+    const como = parcelas > 1 && parcela > 0
+      ? `${parcelas}x de ${reais(parcela)} (${reais(preco)})`
+      : `${reais(preco)} à vista`;
+    const disse = TITULO_VEREDITO[b.veredito];
+    const titulo = `🔮 Decidir: ${item}`;
+    const descricao = (disse ? `O Oráculo disse "${disse}" para ${como}. ` : `Compra de ${como}. `)
+      + 'Refaça a conta em forsora.com/vale-a-pena antes de fechar.';
+
+    const [Y, M, D] = new Date().toLocaleDateString('en-CA', { timeZone: 'America/Sao_Paulo' }).split('-').map(Number);
+    const amanha = new Date(Date.UTC(Y, M - 1, D + 1)).toISOString().slice(0, 10);
+
+    // Clicou duas vezes? Devolve o mesmo, sem criar outro.
+    const { data: ja, error: eJa } = await supabase.from('compromissos').select('id, data, hora')
+      .eq('grupo_id', grupoId).eq('user_id', req.authUser.id).eq('data', amanha).eq('titulo', titulo).limit(1);
+    if (eJa) console.error('[vale-a-pena] lembrar (busca):', eJa.message);
+    if (ja && ja.length) return res.json({ ok: true, id: ja[0].id, data: amanha, hora: '10:00', repetido: true });
+
+    const { data: novo, error } = await supabase.from('compromissos').insert({
+      grupo_id: grupoId, user_id: req.authUser.id, titulo, descricao,
+      data: amanha, hora: '10:00', categoria: 'financas', cor: '#a855f7',
+      lembrete_ativo: true, lembrete_antecedencia: 0,
+    }).select('id').single();
+    if (error) {
+      console.error('[vale-a-pena] lembrar:', error.message);
+      return res.status(500).json({ erro: 'Não consegui marcar o lembrete agora.' });
+    }
+    res.json({ ok: true, id: novo.id, data: amanha, hora: '10:00' });
+  } catch (e) {
+    console.error('[vale-a-pena] lembrar:', e.message);
+    res.status(500).json({ erro: 'Não consegui marcar o lembrete agora.' });
   }
 });
 
