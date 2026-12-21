@@ -352,14 +352,14 @@ async function confirmar(id, userId) {
     // Edição: se o lançamento mudou desde a proposta, não sobrescreve.
     if (acao.tipo === 'editar_lancamento') {
       const tx = await lancamento(acao.grupo_id, p.caminho.split('/').pop());
-      if (!tx) throw new Error('O lançamento não existe mais.');
+      if (!tx) throw aviso('O lançamento não existe mais.');
       for (const [k, v] of Object.entries(p.antes || {})) {
         const atual = k === 'data' ? String(tx.data || '').slice(0, 10) : k === 'valor' ? r2(tx.valor) : tx[k];
-        if (String(atual ?? '') !== String(v ?? '')) throw new Error('O lançamento mudou desde a proposta. Peça de novo.');
+        if (String(atual ?? '') !== String(v ?? '')) throw aviso('O lançamento mudou desde a proposta. Peça de novo.');
       }
     }
     const r = await interna().pedirInterno(userId, p.metodo, p.caminho, p.corpo);
-    if (r.status < 200 || r.status >= 300) throw new Error(r.json?.erro || `erro ${r.status}`);
+    if (r.status < 200 || r.status >= 300) throw erroDaRota(r);
     let desfazer = null;
     if (acao.tipo === 'lancar' && r.json?.id) desfazer = { metodo: 'DELETE', caminho: `/api/transacoes/${r.json.id}` };
     if (acao.tipo === 'criar_meta' && r.json?.id) desfazer = { metodo: 'DELETE', caminho: `/api/metas/${r.json.id}` };
@@ -370,7 +370,7 @@ async function confirmar(id, userId) {
   } catch (e) {
     console.error('[consultor] confirmar:', e.message);
     await db().from('consultor_acoes').update({ estado: 'erro', erro: String(e.message).slice(0, 300) }).eq('id', id);
-    return { ok: false, texto: `Não consegui fazer: ${e.message}` };
+    return { ok: false, texto: e.paraPessoa ? `Não fiz: ${e.message}` : 'Não consegui fazer agora, e nada mudou. Tente de novo em instantes.' };
   }
 }
 
@@ -392,15 +392,19 @@ async function desfazer(id, userId) {
   const d = acao.desfazer;
   try {
     const r = await interna().pedirInterno(userId, d.metodo, d.caminho, d.corpo);
-    if ((r.status < 200 || r.status >= 300) && r.status !== 404) throw new Error(r.json?.erro || `erro ${r.status}`);
+    if ((r.status < 200 || r.status >= 300) && r.status !== 404) throw erroDaRota(r);
     await db().from('consultor_acoes').update({ estado: 'desfeita', desfeita_em: new Date().toISOString() }).eq('id', id);
     return { ok: true, texto: 'Desfeito. Voltou a ser como era.' };
   } catch (e) {
     console.error('[consultor] desfazer:', e.message);
     await db().from('consultor_acoes').update({ estado: 'feita' }).eq('id', id);
-    return { ok: false, texto: `Não consegui desfazer: ${e.message}` };
+    return { ok: false, texto: e.paraPessoa ? `Não consegui desfazer: ${e.message}` : 'Não consegui desfazer agora. Tente de novo em instantes.' };
   }
 }
+
+// Erro com motivo que a pessoa entende (o resto é técnico e fica só no log).
+const aviso = (texto) => Object.assign(new Error(texto), { paraPessoa: true });
+const erroDaRota = (r) => (r.status < 500 && r.json?.erro ? aviso(r.json.erro) : new Error(`HTTP ${r.status} ${r.json?.erro || ''}`));
 
 /** Estado das ações pra tela (sem `params`). */
 async function resumoDasAcoes(ids, userId) {
