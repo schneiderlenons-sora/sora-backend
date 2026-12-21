@@ -90,10 +90,23 @@ router.get('/:phone', auth, async (req, res) => {
   } catch (err) { res.status(500).json({ erro: err.message }); }
 });
 
+// Itens do orçamento (migration 235): com itens, o valor da meta É a soma deles
+// — recalculado AQUI, nunca confiado na tela. Ver services/itensMeta.js.
+const { limparItens, semColunaItens } = require('../services/itensMeta');
+const AINDA_LIBERANDO = 'Os itens do orçamento ainda estão sendo liberados. Tente de novo em alguns minutos.';
+
 // POST /api/metas — cria
 router.post('/', auth, exigirPermissao('admin', 'escrita'), async (req, res) => {
   try {
-    const { titulo, descricao, valor_objetivo, valor_atual, data_alvo, imagem_url, cor, icone } = req.body;
+    const { titulo, descricao, valor_atual, data_alvo, imagem_url, cor, icone } = req.body;
+    let { valor_objetivo } = req.body;
+    let itens;
+    if ('itens' in req.body) {
+      const li = limparItens(req.body.itens);
+      if (li.erro) return res.status(400).json({ erro: li.erro });
+      itens = li.itens;
+      if (li.total > 0) valor_objetivo = li.total;
+    }
     if (!titulo?.trim()) return res.status(400).json({ erro: 'Título obrigatório.' });
     if (!valor_objetivo || valor_objetivo <= 0) return res.status(400).json({ erro: 'Valor objetivo inválido.' });
 
@@ -108,7 +121,11 @@ router.post('/', auth, exigirPermissao('admin', 'escrita'), async (req, res) => 
       imagem_url:      imagem_url || null,
       cor:             cor || '#61D17B',
       icone:           icone || '🎯',
+      // Só manda a coluna quando há itens: sem a 235, criar meta sem itens
+      // continua funcionando como sempre.
+      ...(itens && itens.length ? { itens } : {}),
     }).select().single();
+    if (error && semColunaItens(error)) return res.status(400).json({ erro: AINDA_LIBERANDO });
     if (error) throw error;
     res.json(data);
   } catch (err) { res.status(500).json({ erro: err.message }); }
@@ -120,10 +137,27 @@ router.put('/:id', auth, exigirPermissao('admin', 'escrita'), async (req, res) =
     const allowed = ['titulo','descricao','valor_objetivo','valor_atual','data_alvo','imagem_url','cor','icone','status'];
     const patch = {};
     for (const k of allowed) if (k in req.body) patch[k] = req.body[k];
+    if ('itens' in req.body) {
+      const li = limparItens(req.body.itens);
+      if (li.erro) return res.status(400).json({ erro: li.erro });
+      patch.itens = li.itens;
+      if (li.total > 0) patch.valor_objetivo = li.total;
+    }
+    if ('valor_objetivo' in patch && !(Number(patch.valor_objetivo) > 0)) {
+      return res.status(400).json({ erro: 'Valor objetivo inválido.' });
+    }
     patch.updated_at = new Date().toISOString();
 
-    const { data, error } = await supabase.from('metas')
+    let { data, error } = await supabase.from('metas')
       .update(patch).eq('id', req.params.id).eq('grupo_id', req.grupoId).select().single();
+    // Sem a 235: lista vazia é o mesmo que "sem itens", então grava o resto;
+    // com itens de verdade, avisa em vez de salvar pela metade.
+    if (error && semColunaItens(error)) {
+      if (patch.itens && patch.itens.length) return res.status(400).json({ erro: AINDA_LIBERANDO });
+      delete patch.itens;
+      ({ data, error } = await supabase.from('metas')
+        .update(patch).eq('id', req.params.id).eq('grupo_id', req.grupoId).select().single());
+    }
     if (error) throw error;
     res.json(data);
   } catch (err) { res.status(500).json({ erro: err.message }); }
