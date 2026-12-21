@@ -249,6 +249,14 @@ function analisarForma(compra, foto, extras) {
     guardar: comVeredito && r.veredito !== 'pode'
       ? planoDeGuardar(compra.preco, n.folga, extras.hojeYM, n.caixa - n.reservaAlvo) : null,
     ateQuanto: comVeredito ? ateQuantoCabe(compra, n) : null,
+    // ⚠️ Parcelado que não passa, mas o dinheiro JÁ ESTÁ nas contas acima da
+    // reserva: o caminho é pagar à vista hoje (e não "guarde por N meses",
+    // que nem aparece — não falta nada pra guardar). Só com o mês fechando
+    // positivo: gastar o guardado com o mês negativo é outro problema.
+    vistaHoje: comVeredito && r.veredito !== 'pode' && compra.forma === 'parcelado'
+      && n.folga > 0 && n.caixa - n.reservaAlvo >= compra.preco
+      ? { economia: compra.juros, sobraAcimaDaReserva: n.caixa - n.reservaAlvo - compra.preco }
+      : null,
   };
 }
 

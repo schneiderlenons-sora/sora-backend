@@ -172,6 +172,16 @@ console.log('── 6. analisarForma ──');
   eq(carne.noCartao, false, 'carnê não usa o cartão');
   eq(carne.regras.cartao, true, 'carnê não esbarra no limite');
 
+  // Parcelado que não passa, mas o caixa já paga à vista: o caminho é à vista hoje.
+  eq(lim.vistaHoje, null, 'caixa 9.000 − reserva 4.000 < 7.750: não dá à vista hoje');
+  const fotoRica = fotoBase({ caixa: R(20000), cartao: { nome: 'X', limite: R(9000), faturaAberta: 0, parcelasFuturas: 0 } });
+  const rica = analisarForma(caro, fotoRica, extras());
+  eq(rica.veredito, 'nao', 'parcelado ainda não passa no limite…');
+  eq(rica.vistaHoje && rica.vistaHoje.economia, caro.juros, '…mas à vista hoje economiza os juros');
+  eq(rica.vistaHoje && rica.vistaHoje.sobraAcimaDaReserva, R(20000) - R(4000) - R(7750), '…e diz quanto sobra acima da reserva');
+  eq(rica.guardar, null, 'com o dinheiro já guardado, não há "guarde por N meses"');
+  eq(a.vistaHoje, null, 'quando o parcelado pode, não sugere à vista');
+
   // À vista: tira do caixa, a parcela mensal é zero.
   const vista = analisarForma(montarCompra({ preco: R(2000), forma: 'vista' }).compra, foto, extras());
   eq(vista.caixaDepois, R(7000), 'à vista: caixa depois = caixa − preço');
