@@ -83,7 +83,7 @@ async function executarFerramenta(ctx, nome, args) {
     if (!ctx.acoes) return { erro: true, texto: 'Mudanças na conta não estão disponíveis agora.' };
     try { return await acoes.propor(nome, args, ctx.acoes); } catch (e) {
       console.error(`[consultor] ${nome}:`, e.message);
-      return { erro: true, texto: 'Não consegui preparar essa mudança agora.' };
+      return { erro: true, falhaNossa: true, texto: 'Não consegui preparar essa mudança agora.' };
     }
   }
   const f = porNome[nome];
@@ -96,7 +96,7 @@ async function executarFerramenta(ctx, nome, args) {
   } catch (e) {
     if (e instanceof ErroFerramenta) return { erro: true, texto: e.message };
     console.error(`[consultor] ${nome}:`, e.message);
-    return { erro: true, texto: 'Não consegui ler esses dados agora.' };
+    return { erro: true, falhaNossa: true, texto: 'Não consegui ler esses dados agora.' };
   }
 }
 
@@ -225,13 +225,20 @@ async function responder({ ctx, nome, historico, pergunta, modelo = modeloAtual(
   const ferramentas = escrita ? [...FERRAMENTAS, ...acoes.FERRAMENTAS_ESCRITA] : FERRAMENTAS;
   const sistema = promptDoSistema({ nome, hoje: ctx.hoje, moeda: ctx.moeda, escrita });
   const msgs = alternar(historico, pergunta);
-  const executar = (n, a) => executarFerramenta(ctx, n, a);
+  // Conta as falhas técnicas (nossas): se TODAS as chamadas falharam, a
+  // resposta é um "não consegui" e a pessoa não paga por ela (consultorAtender).
+  let chamadas = 0; let falhas = 0;
+  const executar = async (n, a) => {
+    const r = await executarFerramenta(ctx, n, a);
+    chamadas += 1; if (r.falhaNossa) falhas += 1;
+    return r;
+  };
   const rodar = modelo.startsWith('claude') ? rodarClaude : rodarGpt;
   const r = await rodar({ modelo, sistema, msgs, executar, ferramentas });
   const texto = r.texto || 'Não consegui fechar essa resposta agora. Pode perguntar de um jeito mais específico?';
   return {
     texto, modelo, uso: r.uso, custoUsd: custoUsd(modelo, r.uso),
-    ferramentas: r.usadas, rodadas: r.rodadas, ms: Date.now() - t0, vazia: !r.texto,
+    ferramentas: r.usadas, rodadas: r.rodadas, ms: Date.now() - t0, vazia: !r.texto, semCobrar: chamadas > 0 && falhas === chamadas,
     propostas: ctx.acoes?.propostas || [],
   };
 }

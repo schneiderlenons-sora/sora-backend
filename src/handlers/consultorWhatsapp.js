@@ -68,7 +68,8 @@ async function conversar(mensagem, { phone, user, grupoId }) {
     txt += `\n\n${abertas.map((a) => `• ${a.resumo}`).join('\n')}\n\nResponda *sim* para confirmar ou *não* para cancelar.`;
   }
   const c = r.creditos;
-  txt += `\n\n_${c} crédito${c === 1 ? '' : 's'} · restam ${r.saldo.total} (≈ ${r.saldo.rende} mensagens)_`;
+  const custo = c ? `${c} crédito${c === 1 ? '' : 's'}` : 'sem custo';
+  txt += `\n\n_${custo} · restam ${r.saldo.total} (≈ ${r.saldo.rende} mensagens)_`;
   await enviarTexto(phone, txt);
   return true;
 }

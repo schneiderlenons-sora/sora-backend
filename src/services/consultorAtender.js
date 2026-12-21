@@ -81,7 +81,7 @@ async function atender({ u, grupoId, texto, canal = 'painel' }) {
       return { status: 502, erro: 'Não consegui responder agora e nenhum crédito foi usado. Tente de novo em instantes.' };
     }
 
-    const cobrar = r.vazia ? 0 : cred.creditosDaMensagem(r.custoUsd);
+    const cobrar = r.vazia || r.semCobrar ? 0 : cred.creditosDaMensagem(r.custoUsd);
     const depois = await cred.usarCreditos(u.id, u, cobrar);
     const ids = r.propostas || [];
 
