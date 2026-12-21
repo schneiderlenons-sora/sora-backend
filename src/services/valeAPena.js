@@ -161,18 +161,26 @@ function atrasoDasMetas(metas, meses) {
  * Guarda o mesmo teto que o Oráculo aceita para uma parcela (30% da sobra):
  * se não é seguro pagar isso de parcela, também não é seguro tirar da sobra
  * todo mês para guardar.
+ *
+ * ⚠️ `jaTem` = o que está nas contas ACIMA da reserva de 1 mês. Sem isso,
+ * quem tem R$ 35 mil guardados e quer uma compra de R$ 30 mil (que só fura a
+ * reserva) ouvia "guarde R$ 613 por 49 meses" — falta R$ 2 mil, não R$ 30 mil.
+ * É o mesmo dinheiro que o veredito à vista já considera seu.
  */
-function planoDeGuardar(preco, folga, hojeYM) {
+function planoDeGuardar(preco, folga, hojeYM, jaTem = 0) {
   if (!(folga > 0)) return null;
+  const livre = Math.max(0, cent(jaTem));
+  const falta = preco - livre;
+  if (!(falta > 0)) return null;     // já dá à vista sem tocar na reserva
   // Teto arredondado para BAIXO na dezena de reais: o número que aparece
   // tem de caber no teto, nunca passar dele por arredondamento.
   const teto = Math.floor((folga * MAX_OCUPACAO_FOLGA) / 1000) * 1000;
   if (!(teto > 0)) return null;
-  const meses = Math.max(1, Math.ceil(preco / teto));
+  const meses = Math.max(1, Math.ceil(falta / teto));
   // Com o número de meses fechado, guarda só o necessário (em reais inteiros,
   // pra cima): 7.750 em 13 meses = 597/mês, não o teto inteiro.
-  const porMes = Math.ceil(preco / meses / 100) * 100;
-  return { porMes, meses, quando: somarMeses(hojeYM, meses), longe: meses > MAX_MESES_GUARDAR };
+  const porMes = Math.ceil(falta / meses / 100) * 100;
+  return { porMes, meses, quando: somarMeses(hojeYM, meses), longe: meses > MAX_MESES_GUARDAR, jaTem: Math.min(livre, preco) };
 }
 
 /**
@@ -238,7 +246,8 @@ function analisarForma(compra, foto, extras) {
     caixaDepois: compra.forma === 'vista' ? n.caixa - compra.preco : null,
     mesesDeSobra: meses,
     metas: comVeredito ? atrasoDasMetas(extras.metas, meses) : [],
-    guardar: comVeredito && r.veredito !== 'pode' ? planoDeGuardar(compra.preco, n.folga, extras.hojeYM) : null,
+    guardar: comVeredito && r.veredito !== 'pode'
+      ? planoDeGuardar(compra.preco, n.folga, extras.hojeYM, n.caixa - n.reservaAlvo) : null,
     ateQuanto: comVeredito ? ateQuantoCabe(compra, n) : null,
   };
 }

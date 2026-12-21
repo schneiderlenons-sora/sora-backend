@@ -136,6 +136,16 @@ console.log('── 5. guardar ──');
   eq(planoDeGuardar(R(7750), 0, '2026-12'), null, 'sem sobra não há plano de guardar');
   eq(planoDeGuardar(R(100000), R(1000), '2026-12').longe, true, 'mais de 5 anos guardando = longe');
   eq(planoDeGuardar(R(100), R(5000), '2026-12').meses, 1, 'compra pequena: 1 mês');
+  eq(g.jaTem, 0, 'sem dinheiro acima da reserva, junta tudo');
+
+  // ⚠️ O que já está guardado acima da reserva entra na conta.
+  // 30.000 com 22.851 livres acima da reserva: falta 7.149.
+  const comCaixa = planoDeGuardar(R(30000), R(2000), '2026-12', R(22851));
+  eq(comCaixa.jaTem, R(22851), 'o que já tem acima da reserva aparece');
+  eq(comCaixa.meses, 12, 'falta 7.149 a até 600/mês = 12 meses (não 50)');
+  ok(comCaixa.porMes * comCaixa.meses + comCaixa.jaTem >= R(30000), 'já tem + guardado cobre o preço');
+  eq(planoDeGuardar(R(5000), R(2000), '2026-12', R(6000)), null, 'já tem mais que o preço: nada a guardar');
+  eq(planoDeGuardar(R(5000), R(2000), '2026-12', -R(3000)).jaTem, 0, 'caixa abaixo da reserva conta como zero, nunca negativo');
 }
 
 // ── 6. Análise de uma forma (veredito é o do Oráculo) ──────────────────────
