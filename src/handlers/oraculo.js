@@ -24,7 +24,9 @@ const { competenciaAtual, cicloPorCompetencia, competenciaVizinha } = require('.
 // grupo (migration 168).
 const { normalizarMoeda, taxasParaBase, taxaEntre, moedaBaseDoGrupo, somarSaldos } = require('../services/moeda');
 
-const PLANOS_ORACULO = ['premium', 'platinum'];
+// Todo plano pago, menos o grátis (decisão do dono, 21/12/2026 — igual à aba
+// "Vale a pena?"). ⚠️ Espelha FEATURES.oraculo em sora-frontend/lib/plans.ts.
+const PLANOS_ORACULO = ['basico', 'kit', 'premium', 'platinum'];
 
 /** Teto da legenda de imagem no WhatsApp Cloud API (services/whatsapp.js). */
 const MAX_LEGENDA = 1000;
@@ -346,7 +348,7 @@ async function capturaOraculo(mensagem, ctx) {
     await enviarTexto(phone,
       '🔮 O *Oráculo* diz se uma compra cabe no seu bolso antes de você assumi-la — '
       + 'cruzando fatura, limite, contas fixas e o que entra por mês.\n\n'
-      + 'Ele faz parte dos planos *Premium* e *Platinum*: forsora.com/planos');
+      + 'Ele faz parte de todos os planos pagos, a partir do *Básico*: forsora.com/planos');
     return true;
   }
 
