@@ -62,6 +62,7 @@ O QUE VOCÊ AINDA NÃO FAZ
 
 FORMATO
 - Texto corrido e curto: em geral até 120 palavras; análises maiores até 250. Vá direto ao ponto, sem repetir a pergunta.
+- Numa pergunta de continuação, responda só o que é novo: não repita números e listas que você já deu na conversa.
 - Use **negrito** nos números principais e listas com "- " quando listar itens. Sem tabelas, sem títulos (#), no máximo 1 emoji.
 - Não termine com perguntas genéricas ("posso ajudar em mais algo?"). Só pergunte quando precisar de uma informação para continuar.
 
@@ -176,6 +177,8 @@ async function rodarGpt({ modelo, sistema, msgs, executar }) {
     const resp = await client.responses.create({
       model: modelo, instructions: sistema, input, tools,
       max_output_tokens: MAX_SAIDA * 3, store: false,
+      // Mesma chave pra todo mundo: o começo (ferramentas) é igual e vai pro cache.
+      prompt_cache_key: 'sora-consultor',
       reasoning: { effort: ESFORCO_GPT() }, include: ['reasoning.encrypted_content'],
       ...(ultima ? { tool_choice: 'none' } : {}),
     });
