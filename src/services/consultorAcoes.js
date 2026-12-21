@@ -406,12 +406,14 @@ async function desfazer(id, userId) {
 async function resumoDasAcoes(ids, userId) {
   if (!ids?.length) return [];
   const { data, error } = await db().from('consultor_acoes')
-    .select('id, tipo, resumo, estado, expira_em, executada_em').in('id', ids).eq('user_id', userId);
+    .select('id, tipo, resumo, estado, erro, expira_em, executada_em').in('id', ids).eq('user_id', userId);
   if (error) throw error;
   const agora = Date.now();
   return (data || []).map((a) => ({
     id: a.id, tipo: a.tipo, resumo: a.resumo,
-    estado: a.estado === 'pendente' && new Date(a.expira_em).getTime() < agora ? 'expirada' : a.estado,
+    // O erro gravado é técnico (fica no banco/log); a tela mostra texto próprio.
+    estado: (a.estado === 'pendente' && new Date(a.expira_em).getTime() < agora) || (a.estado === 'cancelada' && a.erro === 'expirou')
+      ? 'expirada' : a.estado,
     pode_desfazer: a.estado === 'feita' && agora - new Date(a.executada_em).getTime() < PRAZO_DESFAZER_H * 3600_000,
   }));
 }
