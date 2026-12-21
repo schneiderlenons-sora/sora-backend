@@ -114,7 +114,19 @@ const OUTRO = '22222222-2222-4222-8222-222222222222';
     const h = interna.assinar({ userId: USER, caminho, segredo });
     const req = (over = {}) => ({ method: 'GET', originalUrl: caminho, headers: { [interna.CABECALHO]: h }, socket: { remoteAddress: '127.0.0.1' }, ...over });
     eq(interna.verificar(req(), { segredo }), { userId: USER }, '§1 assinatura válida passa');
-    eq(interna.verificar(req({ method: 'POST' }), { segredo }), null, '§1 POST nunca passa (só leitura)');
+    eq(interna.verificar(req({ method: 'POST' }), { segredo }), null, '§1 assinatura de GET não vale num POST');
+    // Escrita interna do Consultor: só a lista fechada, com o método assinado.
+    const escr = (metodo, url) => {
+      const hh = interna.assinar({ userId: USER, caminho: url, metodo, segredo });
+      return req({ method: metodo, originalUrl: url, headers: { [interna.CABECALHO]: hh } });
+    };
+    const TX = '/api/transacoes/0b1c2d3e-0000-4000-8000-000000000001';
+    eq(interna.verificar(escr('POST', '/api/transacoes'), { segredo }), { userId: USER }, '§1 POST /api/transacoes assinado passa (Consultor)');
+    eq(interna.verificar(escr('DELETE', TX), { segredo }), { userId: USER }, '§1 DELETE de uma transação assinado passa');
+    eq(interna.verificar(escr('POST', '/api/wallets'), { segredo }), null, '§1 escrita fora da lista não passa');
+    eq(interna.verificar(escr('DELETE', '/api/metas/../users/x'), { segredo }), null, '§1 caminho torto não passa');
+    eq(interna.verificar({ ...escr('DELETE', TX), method: 'PUT' }, { segredo }), null, '§1 trocar o método invalida (mesmo segredo)');
+    eq(interna.escritaPermitida('PATCH', TX), false, '§1 PATCH não está na lista');
     eq(interna.verificar(req({ originalUrl: '/api/dashboard/eu?mes=2026-10' }), { segredo }), null, '§1 outro caminho não passa');
     eq(interna.verificar(req({ socket: { remoteAddress: '10.0.0.5' } }), { segredo }), null, '§1 de fora do loopback não passa');
     eq(interna.verificar(req(), { segredo: crypto.randomBytes(32) }), null, '§1 outro segredo (outro processo) não passa');

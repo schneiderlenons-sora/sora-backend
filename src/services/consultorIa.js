@@ -12,6 +12,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 const { FERRAMENTAS, porNome, ErroFerramenta } = require('./ferramentasIa');
 const { custoUsd } = require('./consultorCreditos');
+const acoes = require('./consultorAcoes');
 
 // GPT por padrão: a conta da Anthropic está sem saldo (21/12/2026). Na bateria
 // o gpt-6.2-sol fez 14/14 a ~US$ 0,009 por pergunta.
@@ -30,7 +31,7 @@ function mesAnterior(ym) {
 }
 
 /** O system prompt. `hoje` = 'AAAA-MM-DD' (São Paulo). */
-function promptDoSistema({ nome, hoje, moeda = 'BRL' }) {
+function promptDoSistema({ nome, hoje, moeda = 'BRL', escrita = false }) {
   const d = new Date(`${hoje}T12:00:00Z`);
   const dia = DIAS[d.getUTCDay()];
   const [a, m, dd] = hoje.split('-');
@@ -56,8 +57,13 @@ DICAS E CONSELHOS
 - Você pode explicar conceitos (reserva de emergência, juros, CDI, tipos de investimento), mas NÃO recomende produto, ação, fundo, banco ou corretora específicos: isso exige um profissional certificado. Se pedirem, explique os critérios para a pessoa escolher.
 - Se a pessoa estiver aflita com dinheiro (dívida pesada, ansiedade), acolha antes de ir aos números.
 
-O QUE VOCÊ AINDA NÃO FAZ
-- Nesta versão você só CONSULTA: não cria, edita nem apaga nada na conta. Se pedirem uma mudança, diga que por enquanto você só consulta e explique onde a pessoa faz isso no app, ou pelo WhatsApp da Sora (ex.: mandando "gastei 50 no mercado").
+${escrita ? `MUDANÇAS NA CONTA
+- Você pode PROPOR: lançar gasto ou receita, editar ou apagar um lançamento e criar uma meta (ferramentas propor_*). Só proponha quando a pessoa PEDIR a mudança; dica não é pedido.
+- Para editar ou apagar, ache o lançamento com listar_transacoes (o id vem de lá). Se houver mais de um parecido, pergunte qual antes de propor.
+- Propor NÃO faz a mudança: a pessoa confirma num botão. Depois de propor, diga em uma frase o que vai mudar e peça para ela confirmar. Nunca diga que já fez.
+- Se a ferramenta recusar (conta ligada ao banco, compra parcelada, conta fixa), explique o motivo com as palavras dela.
+- Outras mudanças (limites, contas, cartões, dívidas, pagar fatura) ainda são feitas no painel: diga onde.` : `O QUE VOCÊ AINDA NÃO FAZ
+- Nesta versão você só CONSULTA: não cria, edita nem apaga nada na conta. Se pedirem uma mudança, diga que por enquanto você só consulta e explique onde a pessoa faz isso no app, ou pelo WhatsApp da Sora (ex.: mandando "gastei 50 no mercado").`}
 - Fora da vida financeira da pessoa (programação, receitas de comida, trabalhos escolares…): diga com gentileza que aqui você ajuda com a vida financeira dela.
 
 FORMATO
@@ -73,6 +79,13 @@ Sora, depois de consultar o resumo do mês: "Um pouco, sim. Até hoje saíram **
 
 /** Roda uma ferramenta e devolve texto pro modelo (erro vira frase, nunca exceção). */
 async function executarFerramenta(ctx, nome, args) {
+  if (nome.startsWith('propor_')) {
+    if (!ctx.acoes) return { erro: true, texto: 'Mudanças na conta não estão disponíveis agora.' };
+    try { return await acoes.propor(nome, args, ctx.acoes); } catch (e) {
+      console.error(`[consultor] ${nome}:`, e.message);
+      return { erro: true, texto: 'Não consegui preparar essa mudança agora.' };
+    }
+  }
   const f = porNome[nome];
   if (!f) return { erro: true, texto: `Ferramenta desconhecida: ${nome}.` };
   try {
@@ -118,12 +131,12 @@ function marcarCacheNaUltima(messages) {
   ult.content[ult.content.length - 1].cache_control = { type: 'ephemeral' };
 }
 
-async function rodarClaude({ modelo, sistema, msgs, executar }) {
+async function rodarClaude({ modelo, sistema, msgs, executar, ferramentas }) {
   const Anthropic = require('@anthropic-ai/sdk');
   const client = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
-  const tools = FERRAMENTAS.map((f, i) => ({
+  const tools = ferramentas.map((f, i) => ({
     name: f.name, description: f.description, input_schema: f.inputSchema,
-    ...(i === FERRAMENTAS.length - 1 ? { cache_control: { type: 'ephemeral' } } : {}),
+    ...(i === ferramentas.length - 1 ? { cache_control: { type: 'ephemeral' } } : {}),
   }));
   const system = [{ type: 'text', text: sistema, cache_control: { type: 'ephemeral' } }];
   const messages = msgs.map((m) => ({ ...m }));
@@ -163,10 +176,10 @@ async function rodarClaude({ modelo, sistema, msgs, executar }) {
 // raciocínio volta cifrado a cada rodada pra o modelo não perder o fio.
 const ESFORCO_GPT = () => process.env.CONSULTOR_ESFORCO || 'low';
 
-async function rodarGpt({ modelo, sistema, msgs, executar }) {
+async function rodarGpt({ modelo, sistema, msgs, executar, ferramentas }) {
   const OpenAI = require('openai');
   const client = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
-  const tools = FERRAMENTAS.map((f) => ({
+  const tools = ferramentas.map((f) => ({
     type: 'function', name: f.name, description: f.description, parameters: f.inputSchema, strict: false,
   }));
   const input = msgs.map((m) => ({ role: m.role, content: m.content }));
@@ -207,15 +220,19 @@ async function rodarGpt({ modelo, sistema, msgs, executar }) {
  */
 async function responder({ ctx, nome, historico, pergunta, modelo = modeloAtual() }) {
   const t0 = Date.now();
-  const sistema = promptDoSistema({ nome, hoje: ctx.hoje, moeda: ctx.moeda });
+  // `ctx.acoes` presente = pode propor mudanças (migration 237 rodada).
+  const escrita = !!ctx.acoes;
+  const ferramentas = escrita ? [...FERRAMENTAS, ...acoes.FERRAMENTAS_ESCRITA] : FERRAMENTAS;
+  const sistema = promptDoSistema({ nome, hoje: ctx.hoje, moeda: ctx.moeda, escrita });
   const msgs = alternar(historico, pergunta);
   const executar = (n, a) => executarFerramenta(ctx, n, a);
   const rodar = modelo.startsWith('claude') ? rodarClaude : rodarGpt;
-  const r = await rodar({ modelo, sistema, msgs, executar });
+  const r = await rodar({ modelo, sistema, msgs, executar, ferramentas });
   const texto = r.texto || 'Não consegui fechar essa resposta agora. Pode perguntar de um jeito mais específico?';
   return {
     texto, modelo, uso: r.uso, custoUsd: custoUsd(modelo, r.uso),
     ferramentas: r.usadas, rodadas: r.rodadas, ms: Date.now() - t0, vazia: !r.texto,
+    propostas: ctx.acoes?.propostas || [],
   };
 }
 

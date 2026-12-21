@@ -142,6 +142,8 @@ const FERRAMENTAS = [
         // A rota lê até 500 do mês: acima disso a busca pode não ter visto tudo.
         ...(Number(r.total) > 500 ? { aviso: 'O mês tem mais de 500 lançamentos; a busca olhou os 500 mais recentes.' } : {}),
         transacoes: filtradas.slice(0, limite).map((t) => ({
+          // `id` só pro Consultor da Sora (propor edição/exclusão); o ChatGPT não precisa.
+          ...(ctx.comIds ? { id: t.id } : {}),
           data: diaSP(t.data),
           descricao: t.observacao || null,
           valor: r2(t.valor),

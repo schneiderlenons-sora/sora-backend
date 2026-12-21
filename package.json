@@ -180,7 +180,8 @@
     "eval:acesso-sem-plano": "node evals/acessoSemPlano.eval.js",
     "eval:divisao-renda": "node evals/divisaoRenda.eval.js",
     "eval:itens-meta": "node evals/itensMeta.eval.js",
-    "eval:consultor-creditos": "node evals/consultorCreditos.eval.js"
+    "eval:consultor-creditos": "node evals/consultorCreditos.eval.js",
+    "eval:consultor-acoes": "node evals/consultorAcoes.eval.js"
   },
   "engines": {
     "node": ">=20.0.0"

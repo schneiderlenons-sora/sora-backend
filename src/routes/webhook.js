@@ -390,6 +390,13 @@ async function processarMensagem({ phone, mensagem, imageUrl, legendaImg, docInf
       if (resolvido) return; // consumiu a mensagem
     }
 
+    // ── 2.55. CONSULTOR (IA): "sim"/"não" a uma proposta dele, ou "desfazer"
+    // logo depois de uma mudança dele. Sem proposta aberta → segue o fluxo.
+    if (!semPlano && !imageUrl && !docInfo) {
+      try { if (await require('../handlers/consultorWhatsapp').respostaCurta(mensagem, { phone, user })) return; }
+      catch (e) { console.error('consultor (resposta curta):', e.message); }
+    }
+
     // ── 2.6. DRIVE — guardar arquivo pelo WhatsApp ────────────────
     // Documento sempre vai pro Drive; imagem só quando a legenda pede pra
     // guardar/salvar/arquivar (senão segue pro OCR de nota/comida abaixo).
@@ -662,9 +669,15 @@ async function processarMensagem({ phone, mensagem, imageUrl, legendaImg, docInf
 
     switch (data.acao) {
 
-      case 'conversa':
-        await enviarTexto(phone, data.resposta);
+      case 'conversa': {
+        // Consultor com IA (só liberado + com crédito + pergunta de verdade);
+        // senão, a resposta de sempre.
+        let atendeu = false;
+        try { atendeu = await require('../handlers/consultorWhatsapp').conversar(mensagem, { phone, user, grupoId }); }
+        catch (e) { console.error('consultor:', e.message); }
+        if (!atendeu) await enviarTexto(phone, data.resposta);
         break;
+      }
 
       case 'ajuda':
         await enviarMenu(phone, HELP_TEXT);
