@@ -193,7 +193,11 @@ async function lerFoto(grupoId) {
 
   return {
     caixa,
-    renda: calcularRenda(recReceita, receitaPorMes),
+    // ⚠️ EM CENTAVOS. `calcularRenda` trabalha em centavos e `recorrencias.valor`
+    // está em REAIS (medido 21/12/2026: mediana 1.900). Passar a linha crua
+    // lia R$ 5.000 cadastrados como R$ 50 — e quem tinha só a renda cadastrada
+    // (sem 3 meses de histórico) ouvia "ainda não posso cravar".
+    renda: calcularRenda(recReceita.map((r) => ({ valor: cent(r.valor) })), receitaPorMes),
     saida: calcularSaida(
       recGasto.reduce((s, r) => s + cent(r.valor), 0) + parcelaDividas,
       gastoMediano,

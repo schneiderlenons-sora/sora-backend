@@ -217,6 +217,20 @@ console.log('── 5. critério conservador ──');
   );
   eq(aVista.regras.reserva, false, 'à vista: o total sai do caixa e come a reserva');
 
+  // ⚠️ Sem `doCaixa` (WhatsApp) a regra de sempre: o total contra a sobra do mês.
+  eq(aVista.veredito, 'nao', 'sem doCaixa: 19.000 de uma vez contra sobra de 4.000 = não');
+  eq(aVista.regras.temODinheiro, undefined, 'sem doCaixa não existe a regra do caixa');
+
+  // Com `doCaixa` (aba Vale a pena?): julga pelo dinheiro guardado.
+  const pix = (total, over) => avaliarCompra({ total, parcela: total, parcelas: 1, noCartao: false, doCaixa: true }, base(over));
+  eq(pix(R(10000)).veredito, 'pode', 'doCaixa: 10.000 de 20.000 guardados, reserva de 4.000 intacta = pode');
+  eq(pix(R(10000)).numeros.ocupacao, null, 'doCaixa: não existe "ocupação da sobra"');
+  eq(pix(R(19000)).veredito, 'cuidado', 'doCaixa: sobra 1.000 < reserva de 4.000 = cuidado');
+  eq(pix(R(25000)).veredito, 'nao', 'doCaixa: mais que o caixa = não');
+  eq(pix(R(25000)).regras.temODinheiro, false, 'doCaixa: a regra que falhou é a do dinheiro');
+  eq(pix(R(1000), { saida: calcularSaida(R(9000), R(9000)) }).veredito, 'cuidado',
+    'doCaixa: mês já negativo (sai 9.000, entra 8.000) = cuidado, mesmo com o dinheiro guardado');
+
   // ⚠️ Fatura vencida NUNCA vira "pode comprar". A conta pode fechar na
   // planilha e a pessoa estar atrasada hoje — a resposta se contradiria
   // sozinha ("Pode comprar" + "⚠️ fatura vencida" na mesma tela).

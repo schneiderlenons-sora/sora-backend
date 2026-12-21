@@ -146,7 +146,9 @@ function limiteDisponivel(cartao) {
 /**
  * O veredito.
  *
- * @param {object} compra  { total, parcela, parcelas, noCartao }  (CENTAVOS)
+ * @param {object} compra  { total, parcela, parcelas, noCartao, doCaixa }  (CENTAVOS)
+ *   doCaixa: à vista por Pix/débito, saindo do dinheiro guardado (só a aba
+ *   "Vale a pena?" manda). Ver a nota em `regras`.
  * @param {object} foto {
  *   renda:            saída de calcularRenda
  *   saida:            saída de calcularSaida
@@ -163,6 +165,10 @@ function avaliarCompra(compra, foto) {
   const parcelas = Math.max(1, compra.parcelas || 1);
   const parcela  = cent(compra.parcela != null ? compra.parcela : compra.total / parcelas);
   const total    = cent(compra.total);
+  // À vista saindo do caixa (Pix/débito). ⚠️ Só com o pedido explícito: o
+  // WhatsApp não sabe se "um tênis de 300" vai no débito ou no crédito 1x, e
+  // continua com a regra de sempre (o total contra a sobra do mês).
+  const doCaixa  = compra.doCaixa === true && parcelas === 1;
 
   // ── Cartão: cabe no limite? ───────────────────────────────────────────────
   // `null` em qualquer ponto significa "não apurei", e é diferente de `false`.
@@ -221,7 +227,7 @@ function avaliarCompra(compra, foto) {
   }
 
   const folga = numeros.folga;
-  numeros.ocupacao = folga > 0 ? parcela / folga : null;
+  numeros.ocupacao = !doCaixa && folga > 0 ? parcela / folga : null;
 
   // ── As quatro regras do critério conservador ─────────────────────────────
   // Separadas em "bloqueia" e "aperta" de propósito: estourar a reserva é um
@@ -245,9 +251,24 @@ function avaliarCompra(compra, foto) {
     faturasEmDia: faturasEmDia !== false,
   };
 
+  // ⚠️ À VISTA DO CAIXA NÃO É UMA PARCELA DO MÊS. Pela regra acima, R$ 7.000
+  // no Pix seria "não" pra quem tem R$ 50 mil guardados e sobra de R$ 2.000:
+  // o total era comparado com a sobra de UM mês. Pagando do caixa, as
+  // perguntas são outras:
+  //   · tem o dinheiro?                    → se não, "não";
+  //   · sobra a reserva de 1 mês?          → regra `reserva` (já conta o total);
+  //   · o mês já fecha positivo sem ela?   → se não, gastar o guardado é "cuidado".
+  if (doCaixa) {
+    regras.ocupacao = true;
+    regras.todoMesPositivo = true;
+    regras.temODinheiro = total <= numeros.caixa;
+    regras.mesFechaPositivo = folga > 0;
+  }
+
   let veredito;
-  if (!regras.todoMesPositivo || !regras.cartao) veredito = 'nao';
-  else if (!regras.ocupacao || !regras.reserva || !regras.faturasEmDia) veredito = 'cuidado';
+  if (!regras.todoMesPositivo || !regras.cartao || regras.temODinheiro === false) veredito = 'nao';
+  else if (!regras.ocupacao || !regras.reserva || !regras.faturasEmDia
+    || regras.mesFechaPositivo === false) veredito = 'cuidado';
   else                                           veredito = 'pode';
 
   return {
