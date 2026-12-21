@@ -211,6 +211,54 @@ router.post('/categoria', auth, exigirPermissao('admin', 'escrita'), async (req,
   } catch (err) { res.status(500).json({ erro: err.message }); }
 });
 
+// ── DIVISÃO DA RENDA EM POTES (migration 234) ───────────────────────────────
+//
+// O cálculo e as regras moram em services/divisaoRenda.js (com eval).
+// ⚠️ Estas rotas ficam ANTES do `DELETE /:id`: senão "renda" seria lido como
+// o id de um limite.
+const divisao = require('../services/divisaoRenda');
+const semTabela = (e) => /divisao_renda|42P01|PGRST205/i.test(`${e?.code || ''} ${e?.message || ''}`);
+const AINDA_LIBERANDO = 'Esta opção ainda está sendo liberada. Tente de novo em alguns minutos.';
+
+router.get('/:phone/renda', auth, async (req, res) => {
+  try {
+    const grupoId = await getGrupoId(req);
+    if (!grupoId) return res.json({ plano: null });
+    const mes = /^\d{4}-\d{2}$/.test(String(req.query.mes || '')) ? req.query.mes : mesSP();
+    const r = await divisao.divisaoDoMes(grupoId, mes);
+    // Sem a 234 a aba abre vazia (oferece criar) e o salvar avisa.
+    if (r.error) return semTabela(r.error) ? res.json({ plano: null, indisponivel: true }) : res.status(500).json({ erro: r.error.message });
+    res.json({ plano: r.data, mes });
+  } catch (err) { res.status(500).json({ erro: err.message }); }
+});
+
+router.put('/renda', auth, exigirPermissao('admin', 'escrita'), async (req, res) => {
+  try {
+    const grupoId = await getGrupoId(req);
+    if (!grupoId) return res.status(400).json({ erro: 'Conta sem grupo.' });
+    const { plano, erro } = divisao.limparPlano(req.body);
+    if (erro) return res.status(400).json({ erro });
+    const { error } = await supabase.from('divisao_renda')
+      .upsert({ grupo_id: grupoId, ...plano, atualizado_em: new Date().toISOString() }, { onConflict: 'grupo_id' });
+    if (error) return res.status(semTabela(error) ? 400 : 500).json({ erro: semTabela(error) ? AINDA_LIBERANDO : error.message });
+    divisao.esquecerCache(grupoId);
+    const r = await divisao.divisaoDoMes(grupoId, mesSP());
+    if (r.error) return res.status(500).json({ erro: r.error.message });
+    res.json({ plano: r.data, mes: mesSP() });
+  } catch (err) { res.status(500).json({ erro: err.message }); }
+});
+
+router.delete('/renda', auth, exigirPermissao('admin', 'escrita'), async (req, res) => {
+  try {
+    const grupoId = await getGrupoId(req);
+    if (!grupoId) return res.status(400).json({ erro: 'Conta sem grupo.' });
+    const { error } = await supabase.from('divisao_renda').delete().eq('grupo_id', grupoId);
+    if (error && !semTabela(error)) return res.status(500).json({ erro: error.message });
+    divisao.esquecerCache(grupoId);
+    res.json({ ok: true });
+  } catch (err) { res.status(500).json({ erro: err.message }); }
+});
+
 router.delete('/:id', auth, async (req, res) => {
   try {
     const r = await removerLimite(await getGrupoId(req), req.params.id);

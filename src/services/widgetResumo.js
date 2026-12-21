@@ -353,12 +353,38 @@ function montarResumo(d, { agora = new Date(), versao = '' } = {}) {
 
 // ── Busca ───────────────────────────────────────────────────────────────────
 
+/**
+ * Contas fixas ATIVAS do grupo, já marcadas com `resolvida_no_mes` — a entrada
+ * do `previstosRestantesDoMes`. Leitura TOLERANTE: cada migration nova de
+ * recorrência (157, valor_variavel, modo_lancamento) cai pra versão anterior em
+ * vez de zerar os Previstos de todo mundo.
+ *
+ * ⚠️ Fonte única: o widget e a divisão da renda (receitas fixas que ainda vêm,
+ * services/divisaoRenda.js) leem por aqui.
+ */
+async function lerRecorrenciasAtivas(grupoId, ym) {
+  const supabase = require('../db/supabase');
+  const { resolvidasNoMes } = require('./resolvidasNoMes');
+  const cols = 'id, tipo, categoria, valor, dia_vencimento, descricao, carteira, ativa, created_at';
+  const c157 = 'frequencia, dia_semana, mes_vencimento, repeticoes, data_inicio, data_fim';
+  const listar = (sel) => supabase.from('recorrencias').select(sel).eq('grupo_id', grupoId).eq('ativa', true);
+  let { data, error } = await listar(`${cols}, valor_variavel, modo_lancamento, ${c157}`);
+  if (error) ({ data, error } = await listar(`${cols}, valor_variavel, modo_lancamento`));
+  if (error) ({ data, error } = await listar(`${cols}, valor_variavel`));
+  if (error) ({ data, error } = await listar(cols));
+  if (error) throw new Error(error.message);
+  const resolvidas = await resolvidasNoMes(data || [], ym);
+  return (data || []).map((r) => ({
+    ...r, resolvida_no_mes: resolvidas.has(r.id), modo_lancamento: r.modo_lancamento || 'lancar',
+    frequencia: r.frequencia || 'mensal',
+  }));
+}
+
 /** Lê só o que os widgets usam. Mesmas fontes das telas (ver o cabeçalho). */
 async function lerDados(grupoId, { metaMensal = null } = {}) {
   const supabase = require('../db/supabase');
   const { moedaBaseDoGrupo, comSaldoNaBase } = require('./moeda');
   const { marcarDaEmpresa } = require('./contaDaEmpresa');
-  const { resolvidasNoMes } = require('./resolvidasNoMes');
   const { ultimoPagamentoPorDivida } = require('./vencimentoDivida');
   const { faturasDoGrupo } = require('./faturasDoGrupo');
   const { calcularResumo } = require('./resumoTransacoes');
@@ -368,21 +394,7 @@ async function lerDados(grupoId, { metaMensal = null } = {}) {
   const ym = hoje.slice(0, 7);
   const proxMes = (() => { const { y, m } = partes(hoje); return m === 12 ? `${y + 1}-01-01` : `${y}-${String(m + 1).padStart(2, '0')}-01`; })();
 
-  const lerRecorrencias = async () => {
-    const cols = 'id, tipo, categoria, valor, dia_vencimento, descricao, carteira, ativa, created_at';
-    const c157 = 'frequencia, dia_semana, mes_vencimento, repeticoes, data_inicio, data_fim';
-    const listar = (sel) => supabase.from('recorrencias').select(sel).eq('grupo_id', grupoId).eq('ativa', true);
-    let { data, error } = await listar(`${cols}, valor_variavel, modo_lancamento, ${c157}`);
-    if (error) ({ data, error } = await listar(`${cols}, valor_variavel, modo_lancamento`));
-    if (error) ({ data, error } = await listar(`${cols}, valor_variavel`));
-    if (error) ({ data, error } = await listar(cols));
-    if (error) throw new Error(error.message);
-    const resolvidas = await resolvidasNoMes(data || [], ym);
-    return (data || []).map((r) => ({
-      ...r, resolvida_no_mes: resolvidas.has(r.id), modo_lancamento: r.modo_lancamento || 'lancar',
-      frequencia: r.frequencia || 'mensal',
-    }));
-  };
+  const lerRecorrencias = () => lerRecorrenciasAtivas(grupoId, ym);
 
   const lerDividas = async () => {
     const cols = 'id, titulo, valor_parcela, dia_vencimento, status, nos_previstos, data_inicio, parcelas_total, parcelas_pagas, of_id';
@@ -441,4 +453,4 @@ async function lerDados(grupoId, { metaMensal = null } = {}) {
   };
 }
 
-module.exports = { montarResumo, lerDados, faturaNaBase, quando, atrasoTexto, iconeDaConta, mes, FORMATO, TEXTOS };
+module.exports = { montarResumo, lerDados, lerRecorrenciasAtivas, faturaNaBase, quando, atrasoTexto, iconeDaConta, mes, FORMATO, TEXTOS };

@@ -177,7 +177,8 @@
     "eval:data-travada": "node evals/dataTravada.eval.js",
     "eval:compras-parceladas": "node evals/comprasParceladas.eval.js",
     "eval:anuidade-fatura-aberta": "node evals/anuidadeFaturaAberta.eval.js",
-    "eval:acesso-sem-plano": "node evals/acessoSemPlano.eval.js"
+    "eval:acesso-sem-plano": "node evals/acessoSemPlano.eval.js",
+    "eval:divisao-renda": "node evals/divisaoRenda.eval.js"
   },
   "engines": {
     "node": ">=20.0.0"

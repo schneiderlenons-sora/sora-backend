@@ -265,6 +265,13 @@ async function verificarLimite(grupoId, phone, user) {
   // alerta MENSAL, que é o que a base inteira usa hoje.
   try { await verificarLimiteAnual(grupoId, phone, user, mesRef.slice(0, 4)); }
   catch (e) { console.warn('[limites] pass anual:', e && e.message); }
+  // Divisão da renda em potes (migration 234). Mesmo cuidado: separado e
+  // tolerante — um pote que falhe não derruba os alertas de limite.
+  try {
+    await require('./divisaoRenda').verificarPotes({
+      grupoId, phone, mesRef, moeda: base, avisarGrupo, templateLimite, brl: brlNa,
+    });
+  } catch (e) { console.warn('[limites] pass potes:', e && e.message); }
 }
 
 
