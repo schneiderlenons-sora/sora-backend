@@ -57,9 +57,10 @@ async function atender({ u, grupoId, texto, canal = 'painel' }) {
     if (saldo.total < 1) return { status: 402, erro: 'Seus créditos do Consultor acabaram.', codigo: 'SEM_CREDITO', saldo };
 
     const { data: ant, error: eHist } = await doGrupo(supabase.from('consultor_mensagens')
-      .select('papel, texto').eq('user_id', u.id), grupoId)
+      .select('*').eq('user_id', u.id), grupoId)
       .order('created_at', { ascending: false }).limit(HISTORICO);
     if (eHist) throw eHist;
+    const historico = await comEstadoDasPropostas((ant || []).reverse(), u.id);
     let moeda = 'BRL';
     try { if (grupoId) moeda = (await moedaBaseDoGrupo(grupoId)) || 'BRL'; } catch { /* BRL */ }
     const hoje = hojeSP();
@@ -75,7 +76,7 @@ async function atender({ u, grupoId, texto, canal = 'painel' }) {
 
     let r;
     try {
-      r = await responder({ ctx, nome: u.name, historico: (ant || []).reverse(), pergunta: texto });
+      r = await responder({ ctx, nome: u.name, historico, pergunta: texto });
     } catch (e) {
       console.error('[consultor] IA:', e.status || '', e.message);
       return { status: 502, erro: 'Não consegui responder agora e nenhum crédito foi usado. Tente de novo em instantes.' };
@@ -112,6 +113,27 @@ async function atender({ u, grupoId, texto, canal = 'painel' }) {
   } finally {
     ocupados.delete(u.id);
   }
+}
+
+// A IA só vê o texto que ela escreveu ("toque em Confirmar…"); sem o estado de
+// agora, ela acha que tudo segue pendente: repete a proposta ou propõe lançar de
+// novo em vez de editar. Anexa o que aconteceu com cada proposta.
+const ESTADO_PRA_IA = {
+  pendente: 'ainda aguardando a pessoa confirmar', executando: 'sendo feita agora',
+  feita: 'CONFIRMADA pela pessoa e FEITA', cancelada: 'cancelada pela pessoa (nada mudou)',
+  desfeita: 'feita e depois DESFEITA pela pessoa', erro: 'deu erro (nada mudou)', expirada: 'venceu sem confirmação (nada mudou)',
+};
+async function comEstadoDasPropostas(msgs, userId) {
+  const ids = [...new Set(msgs.flatMap((m) => m.acao_ids || []))];
+  if (!ids.length) return msgs;
+  const estados = await acoes.resumoDasAcoes(ids, userId).catch(() => []);
+  const porId = new Map(estados.map((a) => [a.id, a]));
+  return msgs.map((m) => {
+    const lista = (m.acao_ids || []).map((i) => porId.get(i)).filter(Boolean);
+    if (!lista.length) return m;
+    const nota = lista.map((a) => `- ${a.resumo} → ${ESTADO_PRA_IA[a.estado] || a.estado}`).join('\n');
+    return { ...m, texto: `${m.texto}\n\n[Situação das propostas desta resposta, agora:\n${nota}]` };
+  });
 }
 
 /** Mensagens da conversa + as ações de cada resposta (pra tela). */
