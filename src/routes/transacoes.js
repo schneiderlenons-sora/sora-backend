@@ -1632,6 +1632,24 @@ router.get('/:phone/analise', auth, async (req, res) => {
   }
 });
 
+// GET /api/transacoes/:phone/comprometido?mes=2027-01
+// O que já sai da conta no mês que vem: faturas que vencem nele, contas fixas,
+// parcelas e agendados (services/comprometidoMes.js). Não mexe em total nenhum
+// do Relatório. Sem `mes`, é o mês seguinte ao de hoje (São Paulo).
+router.get('/:phone/comprometido', auth, async (req, res) => {
+  try {
+    const user = usuarioReq(req);
+    if (!user?.grupo_ativo) return res.status(404).json({ erro: 'Usuário não encontrado' });
+    const hoje = new Date().toLocaleDateString('en-CA', { timeZone: 'America/Sao_Paulo' });
+    const { comprometidoDoMes, mesSeguinte } = require('../services/comprometidoMes');
+    const mes = /^\d{4}-(0[1-9]|1[0-2])$/.test(req.query.mes || '') ? req.query.mes : mesSeguinte(hoje.slice(0, 7));
+    if (mes < hoje.slice(0, 7)) return res.status(400).json({ erro: 'Escolha o mês atual ou um mês futuro.' });
+    res.json(await comprometidoDoMes({ grupoId: user.grupo_ativo, mes, hoje }));
+  } catch (err) {
+    res.status(500).json({ erro: err.message });
+  }
+});
+
 // GET /api/transacoes/:phone/anual?ano=2026&criado_por=<id>
 //
 // Os 12 meses do ano, com a MESMA regra do resumo mensal (fonte única em
