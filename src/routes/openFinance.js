@@ -167,6 +167,19 @@ router.get('/diag-polp', async (req, res) => {
       return res.json({ total: lista.length, transacoes: lista });
     } catch (e) { return res.status(502).json({ erro: e.message }); }
   }
+  // `&campos=<consent>`: os NOMES dos campos que a Celcoin devolve no
+  // consentimento; documento sai só mascarado (nunca o número inteiro).
+  if (req.query.campos) {
+    try {
+      const c = await celcoin.getConsentimento(String(req.query.campos));
+      const masc = (v) => { const s = String(v || '').replace(/\D/g, ''); return s ? `${s.length} dígitos, termina em ${s.slice(-2)}` : null; };
+      const docs = c && (c.documents || c.document || null);
+      return res.json({
+        campos: Object.keys(c || {}),
+        documents: docs && typeof docs === 'object' ? Object.fromEntries(Object.entries(docs).map(([k, v]) => [k, masc(v)])) : masc(docs),
+      });
+    } catch (e) { return res.status(502).json({ erro: e.message }); }
+  }
   const limpo = (s) => String(s || '').replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 240);
   const medir = async (fn) => {
     const i = Date.now();
