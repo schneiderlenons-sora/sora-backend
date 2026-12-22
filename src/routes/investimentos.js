@@ -29,7 +29,7 @@ async function getGrupoId(req) {
 
 // A aritmética do aporte e a trava de Open Finance moram no service — puras e
 // cobertas por `npm run eval:aporte`. A rota só orquestra.
-const { aplicarAporte, recusaSeDoBanco, dataDoMovimento, instanteDoDia } = require('../services/aporteInvestimento');
+const { aplicarAporte, recusaSeDoBanco, dataDoMovimento, instanteDoDia, candidatasAVazia, marcarVazias } = require('../services/aporteInvestimento');
 const hojeSaoPaulo = () => new Date().toLocaleDateString('en-CA', { timeZone: 'America/Sao_Paulo' });
 const { planoDeAtualizarValor } = require('../services/valorInvestimento');
 
@@ -340,7 +340,15 @@ router.get('/:phone', auth, exigirPlano('kit', 'premium', 'platinum'), exigirPer
     // mostrava "Nenhum investimento" — pra quem tinha 77 cadastrados, "sumiram"
     // (relato Fabricio, 15/10/2026). Erro tem de chegar como erro.
     if (error) throw error;
-    res.json(data || []);
+    // Caixinha criada vazia não pode sumir como "resgatada" (ver marcarVazias).
+    // Só as manuais zeradas consultam o histórico; se a leitura falhar, nenhuma
+    // vira vazia — fica como sempre foi.
+    const candidatas = candidatasAVazia(data);
+    if (!candidatas.length) return res.json(data || []);
+    const { data: resg, error: eR } = await supabase.from('aportes').select('investimento_id')
+      .eq('tipo', 'resgate').in('investimento_id', candidatas.map((i) => i.id));
+    if (eR) { console.warn('[investimentos] histórico de resgate não lido:', eR.message); return res.json(data || []); }
+    res.json(marcarVazias(data, new Set((resg || []).map((r) => r.investimento_id))));
   } catch (err) { res.status(500).json({ erro: err.message }); }
 });
 

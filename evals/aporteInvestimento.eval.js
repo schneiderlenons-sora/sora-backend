@@ -171,6 +171,26 @@ console.log('§8 data do movimento');
 }
 console.log('  ok');
 
+// ── §9 CAIXINHA VAZIA × RESGATADA ─────────────────────────────────────────
+console.log('§9 caixinha vazia');
+{
+  const { marcarVazias, candidatasAVazia } = require('../src/services/aporteInvestimento');
+  const invs = [
+    { id: 'nova', valor_atual: 0, valor_aportado: 0, origem: 'manual' },
+    { id: 'resgatada', valor_atual: 0, valor_aportado: 0, origem: 'manual' },
+    { id: 'prejuizo', valor_atual: 0, valor_aportado: 100 },
+    { id: 'banco', valor_atual: 0, valor_aportado: 0, of_id: 'x', origem: 'of' },
+    { id: 'viva', valor_atual: 50, valor_aportado: 0 },
+  ];
+  const r = marcarVazias(invs, new Set(['resgatada']));
+  const vaz = r.filter((i) => i.vazia).map((i) => i.id);
+  ok(vaz.join() === 'nova', `só a nova é vazia (${vaz})`);
+  ok(candidatasAVazia(invs).map((i) => i.id).join() === 'nova,resgatada', 'candidatas: manuais zeradas sem dinheiro');
+  ok(r.length === invs.length && r[4] === invs[4], 'as outras linhas não mudam');
+  ok(marcarVazias([], new Set()).length === 0 && marcarVazias(null, new Set()).length === 0, 'lista vazia');
+}
+console.log('  ok');
+
 console.log('');
 if (falhas.length) {
   console.log(`❌ ${falhas.length} falha(s):`);

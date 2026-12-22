@@ -148,4 +148,29 @@ function dataDoMovimento(bruta, hoje) {
  *  dia não escorregar no fuso. */
 const instanteDoDia = (dia) => `${dia}T12:00:00-03:00`;
 
-module.exports = { aplicarAporte, recusaSeDoBanco, dataDoMovimento, instanteDoDia };
+/**
+ * Caixinha VAZIA (criada com R$ 0,00, esperando o 1º aporte) × papel RESGATADO.
+ *
+ * A Carteira esconde posição zerada porque, no Open Finance, zerado é papel que
+ * já saiu (22 RDBs, 18 em R$ 0,00 numa conta). Mas a caixinha que a pessoa
+ * acabou de criar vazia (Melissa, dez/2026) sumiria no mesmo instante.
+ *
+ * Vazia = manual, vale zero, nunca recebeu dinheiro E nunca teve resgate.
+ * ⚠️ O resgate total também zera o `valor_aportado` (é proporcional), então só
+ *    o HISTÓRICO separa as duas. Medido em 22/12/2026: dos 19 manuais zerados,
+ *    16 têm resgate e 3 têm aportado > 0 — nenhum vira "vazia" (sem regressão).
+ *
+ * @param invs           linhas de `investimentos`
+ * @param idsComResgate  Set de ids com resgate em `aportes`
+ */
+const ehZerado = (i) => (Number(i?.valor_atual) || 0) <= 0.005;
+const ehManual = (i) => !i?.of_id && i?.origem !== 'of';
+function candidatasAVazia(invs) {
+  return (invs || []).filter((i) => ehManual(i) && ehZerado(i) && !((Number(i.valor_aportado) || 0) > 0.005));
+}
+function marcarVazias(invs, idsComResgate) {
+  const vazias = new Set(candidatasAVazia(invs).filter((i) => !idsComResgate.has(i.id)).map((i) => i.id));
+  return (invs || []).map((i) => (vazias.has(i.id) ? { ...i, vazia: true } : i));
+}
+
+module.exports = { aplicarAporte, recusaSeDoBanco, dataDoMovimento, instanteDoDia, candidatasAVazia, marcarVazias };
