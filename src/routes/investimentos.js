@@ -29,7 +29,8 @@ async function getGrupoId(req) {
 
 // A aritmética do aporte e a trava de Open Finance moram no service — puras e
 // cobertas por `npm run eval:aporte`. A rota só orquestra.
-const { aplicarAporte, recusaSeDoBanco } = require('../services/aporteInvestimento');
+const { aplicarAporte, recusaSeDoBanco, dataDoMovimento, instanteDoDia } = require('../services/aporteInvestimento');
+const hojeSaoPaulo = () => new Date().toLocaleDateString('en-CA', { timeZone: 'America/Sao_Paulo' });
 const { planoDeAtualizarValor } = require('../services/valorInvestimento');
 
 // ── BUSCAS PÚBLICAS DE COTAÇÃO ───────────────────────────────────
@@ -422,6 +423,15 @@ router.post('/', auth, exigirPlano('kit', 'premium', 'platinum'), exigirPermissa
     const preco = parseFloat(preco_unitario) || parseFloat(valor_aportado);
     const aporte = parseFloat(valor_aportado);
     if (!Number.isFinite(aporte)) return res.status(400).json({ erro: 'Informe o valor investido.' });
+    // Zero vale (Melissa, dez/2026): banco que cria a caixinha vazia e o
+    // aporte vem depois. Negativo, nunca.
+    if (aporte < 0) return res.status(400).json({ erro: 'O valor investido não pode ser negativo.' });
+
+    // "De qual conta saiu o dinheiro" (opcional). A data da saída é a da
+    // compra; validada ANTES de gravar qualquer coisa.
+    const walletOrigem = aporte > 0 && req.body.wallet_id ? req.body.wallet_id : null;
+    const dataSaida = walletOrigem ? dataDoMovimento(data_compra, hojeSaoPaulo()) : { ok: true, dia: null };
+    if (!dataSaida.ok) return res.status(400).json({ erro: dataSaida.erro });
 
     const base = {
       grupo_id: grupoId, tipo, nome,
@@ -464,7 +474,20 @@ router.post('/', auth, exigirPlano('kit', 'premium', 'platinum'), exigirPermissa
       });
     }
 
-    res.json(data);
+    // Débito da conta escolhida, igual ao do aporte. Se falhar, o investimento
+    // fica (já está salvo) e a tela avisa: refazer duplicaria o cadastro.
+    let debito = null;
+    if (walletOrigem) {
+      try {
+        debito = await debitarConta({
+          grupoId, walletId: walletOrigem, valor: aporte,
+          categoria: 'Investimentos', observacao: `Aporte: ${nome}`,
+          userId: req.userId, data: dataSaida.dia || undefined,
+        });
+      } catch (e) { debito = { erro: e.message }; }
+    }
+
+    res.json(walletOrigem ? { ...data, debito } : data);
   } catch (err) { res.status(500).json({ erro: err.message }); }
 });
 
@@ -596,6 +619,9 @@ router.post('/aportes', auth, exigirPlano('kit', 'premium', 'platinum'), exigirP
     const { phone, valor, investimento_id, descricao, quantidade } = req.body;
     const grupoId = await getGrupoId(req);
     if (!grupoId) return res.status(404).json({ erro: 'Não encontrado' });
+    // Data escolhida (opcional; hoje = agora). Validada antes de qualquer escrita.
+    const quando = dataDoMovimento(req.body.data, hojeSaoPaulo());
+    if (!quando.ok) return res.status(400).json({ erro: quando.erro });
 
     // ⚠️ LÊ O INVESTIMENTO ANTES DE GRAVAR QUALQUER COISA. É ele que diz se o
     // aporte pode acontecer (Open Finance) e qual é a posição de hoje — que é o
@@ -634,7 +660,8 @@ router.post('/aportes', auth, exigirPlano('kit', 'premium', 'platinum'), exigirP
     const { data: aporte, error: eAp } = await supabase.from('aportes').insert({
       grupo_id: grupoId, valor: v,
       investimento_id: investimento_id || null,
-      descricao: descricaoFinal
+      descricao: descricaoFinal,
+      ...(quando.dia ? { data: instanteDoDia(quando.dia) } : {}),
     }).select().single();
     if (eAp) {
       console.error('[aportes] insert falhou:', eAp.message);
@@ -663,7 +690,7 @@ router.post('/aportes', auth, exigirPlano('kit', 'premium', 'platinum'), exigirP
         debito = await debitarConta({
           grupoId, walletId: req.body.wallet_id, valor: parseFloat(valor),
           categoria: 'Investimentos', observacao: `Aporte: ${nomeInv || descricao || 'investimento'}`,
-          userId: req.userId,
+          userId: req.userId, data: quando.dia || undefined,
         });
       } catch (e) { debito = { erro: e.message }; }
     }
@@ -686,6 +713,8 @@ router.post('/resgates', auth, exigirPlano('kit', 'premium', 'platinum'), exigir
     const grupoId = await getGrupoId(req);
     if (!grupoId) return res.status(404).json({ erro: 'Não encontrado' });
     if (!investimento_id) return res.status(400).json({ erro: 'Escolha de qual investimento é o resgate.' });
+    const quando = dataDoMovimento(req.body.data, hojeSaoPaulo());
+    if (!quando.ok) return res.status(400).json({ erro: quando.erro });
 
     const { data: inv, error: eInv } = await supabase.from('investimentos')
       .select('id, nome, valor_aportado, valor_atual, quantidade, of_id, origem')
@@ -705,6 +734,7 @@ router.post('/resgates', auth, exigirPlano('kit', 'premium', 'platinum'), exigir
       grupo_id: grupoId, valor: calc.resgatado,
       investimento_id, tipo: 'resgate',
       descricao: descricao || `Resgate: ${inv.nome}`,
+      ...(quando.dia ? { data: instanteDoDia(quando.dia) } : {}),
     };
     let { data: mov, error: eMov } = await supabase.from('aportes').insert(linha).select().single();
     // Migration 122 pendente (sem a coluna `tipo`) → o resgate NÃO pode entrar
@@ -734,7 +764,7 @@ router.post('/resgates', auth, exigirPlano('kit', 'premium', 'platinum'), exigir
         credito = await creditarConta({
           grupoId, walletId: wallet_id, valor: calc.resgatado,
           categoria: 'Investimentos', observacao: `Resgate: ${inv.nome}`,
-          userId: req.userId,
+          userId: req.userId, data: quando.dia || undefined,
         });
       } catch (e) { credito = { erro: e.message }; }
     }

@@ -152,6 +152,25 @@ console.log('── 7. posição do banco não aceita lançamento manual ──'
 }
 console.log('  ok');
 
+// ── §8 DATA ESCOLHIDA (Melissa, dez/2026) ──────────────────────────────────
+console.log('§8 data do movimento');
+{
+  const { dataDoMovimento: dm, instanteDoDia } = require('../src/services/aporteInvestimento');
+  const H = '2026-12-22';
+  ok(dm(undefined, H).ok && dm(undefined, H).dia === null, 'sem data = agora');
+  ok(dm('', H).dia === null && dm(null, H).dia === null, 'vazio = agora');
+  ok(dm('2026-12-22', H).ok && dm('2026-12-22', H).dia === null, 'hoje = agora (ordem do relógio)');
+  ok(dm('2026-12-10', H).dia === '2026-12-10', 'passado vale');
+  ok(dm('2026-12-10T03:00:00.000Z', H).dia === '2026-12-10', 'ISO: só o dia conta');
+  ok(!dm('2026-12-23', H).ok, 'futuro recusado');
+  ok(!dm('2026-02-30', H).ok, 'dia que não existe recusado');
+  ok(!dm('10/12/2026', H).ok, 'formato BR cru recusado');
+  ok(!dm('1980-01-01', H).ok, 'data absurda recusada');
+  ok(instanteDoDia('2026-12-10') === '2026-12-10T12:00:00-03:00', 'meio-dia em SP');
+  ok(new Date(instanteDoDia('2026-12-10')).toISOString().slice(0, 10) === '2026-12-10', 'o dia não escorrega no UTC');
+}
+console.log('  ok');
+
 console.log('');
 if (falhas.length) {
   console.log(`❌ ${falhas.length} falha(s):`);

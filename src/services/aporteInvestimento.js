@@ -119,4 +119,33 @@ function recusaSeDoBanco(inv, acao = 'lançamento') {
   };
 }
 
-module.exports = { aplicarAporte, recusaSeDoBanco };
+/**
+ * A DATA que a pessoa escolheu pra um aporte, resgate ou cadastro (pedido da
+ * Melissa, dez/2026: "conseguir colocar a data no qual fez o aporte"). Antes
+ * todo movimento ficava com a data do lançamento.
+ *
+ * ⚠️ Hoje (ou sem data) devolve `dia: null` = "agora", o comportamento de
+ *    sempre: a ordem dos lançamentos do dia continua a do relógio.
+ * ⚠️ Futuro é recusado: o saldo da conta se move na hora, e uma saída paga com
+ *    data de amanhã deixaria o saldo e o extrato discordando até lá.
+ *
+ * @param bruta 'YYYY-MM-DD' (ou ISO; só o dia conta)
+ * @param hoje  'YYYY-MM-DD' em São Paulo
+ */
+function dataDoMovimento(bruta, hoje) {
+  if (bruta === undefined || bruta === null || String(bruta).trim() === '') return { ok: true, dia: null };
+  const s = String(bruta).trim().slice(0, 10);
+  const valida = /^\d{4}-\d{2}-\d{2}$/.test(s)
+    && !Number.isNaN(Date.parse(`${s}T12:00:00Z`))
+    && new Date(`${s}T12:00:00Z`).toISOString().slice(0, 10) === s
+    && s >= '1990-01-01';
+  if (!valida) return { ok: false, erro: 'Data inválida. Use dia, mês e ano.' };
+  if (s > hoje) return { ok: false, erro: 'Escolha hoje ou uma data que já passou.' };
+  return { ok: true, dia: s === hoje ? null : s };
+}
+
+/** Instante gravado em `aportes.data` (timestamptz): meio-dia em São Paulo, pra o
+ *  dia não escorregar no fuso. */
+const instanteDoDia = (dia) => `${dia}T12:00:00-03:00`;
+
+module.exports = { aplicarAporte, recusaSeDoBanco, dataDoMovimento, instanteDoDia };
