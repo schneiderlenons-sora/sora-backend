@@ -156,6 +156,17 @@ router.get('/diag-polp', async (req, res) => {
       return res.json({ total: lista.length, transacoes: lista });
     } catch (e) { return res.status(502).json({ erro: e.message }); }
   }
+  // `&txsconta=<id da conta na Celcoin>` (+ `&de=YYYY-MM-DD`): as transações
+  // CRUAS da conta (category_ref, partie_cnpj_cpf, counterparty), que mostram
+  // como o banco classificou cada entrada. Nasceu pra conferir o Mercado Pago
+  // mandando Pix de terceiros como TRANSFER_IN_ACCOUNT_TRANSFER (22/12/2026).
+  if (req.query.txsconta) {
+    try {
+      const de = /^\d{4}-\d{2}-\d{2}$/.test(String(req.query.de || '')) ? String(req.query.de) : undefined;
+      const lista = await celcoin.listarTransacoesConta(String(req.query.txsconta), { fromDate: de, max: 5 });
+      return res.json({ total: lista.length, transacoes: lista });
+    } catch (e) { return res.status(502).json({ erro: e.message }); }
+  }
   const limpo = (s) => String(s || '').replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 240);
   const medir = async (fn) => {
     const i = Date.now();
