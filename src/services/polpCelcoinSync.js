@@ -1445,6 +1445,17 @@ function descricaoTx(tx) {
 }
 
 /**
+ * Pix de terceiro que o banco chamou de "entre contas próprias": o nome da
+ * pessoa/empresa na descrição não tem palavra-chave e o mapa da Celcoin cai em
+ * "Transferências" — e essa CATEGORIA sozinha já tira a linha das somas
+ * (resumoTransacoes.ehTransferencia). A linha corrigida precisa CONTAR.
+ */
+function categoriaDeTerceiro(categoria, deTerceiro, ehGasto) {
+  if (!deTerceiro || categoria !== 'Transferências') return categoria;
+  return ehGasto ? require('./categorizar').ajustarPorDirecao('PIX', true) : 'Transferência recebida';
+}
+
+/**
  * @param ctx.titularHash  hash do CPF do titular (services/titularConta.js).
  *   Com ele, "entre contas próprias" de OUTRO documento vira Pix comum. Sem
  *   ele (ou em conexão de empresa), a regra antiga: confia no banco.
@@ -1505,7 +1516,7 @@ function normalizeTxConta(tx, ctx = {}) {
       ? (pagouFatura ? CATEGORIA_FATURA
         : movInvestimento ? categoriaDe(descricao, ref, ehGasto)
         : 'Transferências')
-      : categoriaDe(descricao, ref, ehGasto),
+      : categoriaDeTerceiro(categoriaDe(descricao, ref, ehGasto), deTerceiro, ehGasto),
     data: tx.transaction_date_time || tx.created_at,
     transferencia: ehTransferencia,
     card: null,

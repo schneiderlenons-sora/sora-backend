@@ -66,6 +66,15 @@ ok(cof.transferencia === true, 'cofrinho continua transferência', cof);
 // `.map(normalizeTxConta)` passa o ÍNDICE como 2º argumento — não pode quebrar.
 ok([jen].map(S.normalizeTxConta)[0].transferencia === true, 'chamada antiga via map segue igual');
 
+// Contraparte só com nome (empresa enriquecida, sem 'pix' no texto): o mapa da
+// Celcoin cairia em 'Transferências', que tira das somas. Tem de CONTAR.
+const pj = S.normalizeTxConta({ ...tx({ ref: 'TRANSFER_IN_ACCOUNT_TRANSFER', doc: '12345678000199', nome: 'CAIO CESAR DE FRANCA 37248503878' }), partie_person_type: 'PESSOA_JURIDICA' }, { titularHash: H });
+ok(pj.transferencia === false && pj.categoria === 'Transferência recebida', 'Pix de empresa sem palavra-chave conta como receita', pj);
+const pjPix = S.normalizeTxConta({ ...tx({ ref: 'TRANSFER_IN_ACCOUNT_TRANSFER', doc: '12345678000199', nome: 'Pix' }), counterparty: { name: 'CAIO CESAR DE FRANCA' } }, { titularHash: H });
+ok(pjPix.transferencia === false && pjPix.categoria !== 'Transferências', 'Pix · empresa conta como receita', pjPix);
+const pjSai = S.normalizeTxConta(tx({ ref: 'TRANSFER_OUT_ACCOUNT_TRANSFER', doc: AMIGA, sai: true, nome: 'MARIA SOUZA' }), { titularHash: H });
+ok(pjSai.transferencia === false && pjSai.categoria !== 'Transferências', 'saída para terceiro sem palavra-chave conta como gasto', pjSai);
+
 console.log('── 5. categorizador: liberação de dinheiro ──');
 const { categorizarDescricao } = require('../src/services/categorizar');
 ok(categorizarDescricao('Liberação de dinheiro') === 'Venda de produtos', 'liberação → Venda de produtos');
