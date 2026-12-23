@@ -141,7 +141,6 @@ function carregarRotas(banco) {
   };
   return {
     fundir: (body) => chamar(handler(transacoes, 'post', '/fundir'), { body }),
-    cobrancas: (query) => chamar(handler(previstos, 'get', '/cobrancas/:phone'), { query }),
     quitar: (body) => chamar(handler(previstos, 'post', '/quitar'), { body }),
     ocorrencias: (query = {}) => chamar(handler(previstos, 'get', '/ocorrencias/:phone'), { query }),
     removerAjuste: (body) => chamar(handler(previstos, 'delete', '/ajuste'), { body }),
@@ -445,8 +444,6 @@ const linhas = (banco, rec) => banco.tabelas.transacoes.filter((t) => t.recorren
   console.log('── 12. "marcar como paga" com a cobrança já no extrato ──');
   {
     const b = criarBanco(comCobranca()); const r = carregarRotas(b);
-    const lista = await r.cobrancas({ recorrencia_id: 'r-claude', competencia: COMP });
-    eq(lista.body.candidatas.map((x) => x.id).join(), 'tx-claude', 'o seletor recebe a mesma sugestão');
     // Conta conectada (241): não pergunta mais, só marca o mês.
     const q = await r.quitar({ ...corpoClaude, conferir: true });
     eq(q.statusCode, 200, '⚠️ conta conectada: não pergunta'); eq(q.body.semLancamento, true, 'marca sem lançamento');

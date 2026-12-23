@@ -36,7 +36,6 @@ const DIA         = /^\d{4}-\d{2}-\d{2}$/;
 // ⚠️ As funcoes que tocam o banco moram em `services/baixaPrevisao.js` — as
 // MESMAS que o sync do Open Finance usa pra baixa automatica. Duas copias
 // fariam a tela sugerir uma coisa e o sync quitar outra.
-const { sugerirBaixas, buscarCobrancas } = require('../services/baixaPrevisao');
 const { quitarOcorrencia } = require('../services/quitacao');
 
 /**
@@ -111,35 +110,18 @@ router.get('/ocorrencias/:phone', auth, async (req, res) => {
       status: x.status, novaData: x.nova_data, novoValor: x.novo_valor,
     }));
 
-    // ⚠️ SUGESTÕES SÃO TOLERANTES: se falharem, a tela continua funcionando
-    // sem elas. Elas são um atalho, nunca um pré-requisito — quem não tem Open
-    // Finance (ou tem e deu erro) dá baixa manualmente, que é o caminho
-    // principal e completo.
-    let sugestoes = [];
-    try {
-      sugestoes = await sugerirBaixas(grupoId, de, ate, quitacoes, ajustes);
-    } catch { /* segue sem sugestão */ }
-
-    res.json({ quitacoes, ajustes, sugestoes });
+    // ⚠️ SEM SUGESTÕES DE BAIXA AQUI (23/12/2026, pedido do dono): o "o banco
+    // confirmou esta cobrança" era conciliação e custava uma busca nas
+    // transações do banco a CADA abertura de Previstos. Em conta conectada o
+    // "Paguei" só marca o mês (241). A baixa automática (opt-in, fim do sync)
+    // continua usando `sugerirBaixas` em services/baixaPrevisao.js.
+    res.json({ quitacoes, ajustes });
   } catch (err) { res.status(500).json({ erro: err.message }); }
 });
 
-/**
- * GET /api/previstos/cobrancas/:phone?recorrencia_id=&competencia=&valor=
- * As cobranças do banco que parecem pagar esta ocorrência — o "Parece que foi
- * esta" do seletor. Sempre 200 com lista: falha aqui só esconde a sugestão.
- */
-router.get('/cobrancas/:phone', auth, async (req, res) => {
-  try {
-    const { grupoId } = await contexto(req);
-    const { recorrencia_id, competencia, valor } = req.query;
-    if (!grupoId || !recorrencia_id || !COMPETENCIA.test(competencia || '')) return res.json({ candidatas: [] });
-    const { data: rec } = await supabase.from('recorrencias')
-      .select('*').eq('id', recorrencia_id).eq('grupo_id', grupoId).maybeSingle();
-    if (!rec) return res.json({ candidatas: [] });
-    res.json({ candidatas: await buscarCobrancas(grupoId, rec, competencia, Number(valor) || null) });
-  } catch { res.json({ candidatas: [] }); }
-});
+// ⚠️ GET /cobrancas SAIU (23/12/2026): alimentava o seletor "qual lançamento
+// pagou?", que não existe mais. A conferência do "Paguei" em conta MANUAL
+// (409 `cobranca_ja_chegou`, quitacao.js) segue usando `buscarCobrancas`.
 
 /**
  * POST /api/previstos/quitar — "paguei esta conta".
