@@ -95,7 +95,18 @@ router.get('/ocorrencias/:phone', auth, async (req, res) => {
       recorrenciaId: t.recorrencia_id, competencia: t.competencia,
       transacaoId: t.id, data: t.data, valor: t.valor, pago: t.pago,
     }));
-    const ajustes = (aj.data || []).map((x) => ({
+    // ⚠️ "PAGO SEM LANÇAMENTO" (241, conta conectada): pra tela é uma QUITAÇÃO
+    // paga, sem transação (`transacaoId: null`, `semLancamento: true`). Assim
+    // toda tela que já sabe ler "pago" acerta sem regra nova, e o "Ainda não
+    // paguei" sabe que desfazer é apagar o ajuste (DELETE /ajuste).
+    for (const x of aj.data || []) {
+      if (x.status !== 'pago') continue;
+      quitacoes.push({
+        recorrenciaId: x.recorrencia_id, competencia: x.competencia,
+        transacaoId: null, data: x.nova_data, valor: x.novo_valor, pago: true, semLancamento: true,
+      });
+    }
+    const ajustes = (aj.data || []).filter((x) => x.status !== 'pago').map((x) => ({
       recorrenciaId: x.recorrencia_id, competencia: x.competencia,
       status: x.status, novaData: x.nova_data, novoValor: x.novo_valor,
     }));

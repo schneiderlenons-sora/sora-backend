@@ -764,6 +764,12 @@ const ANTIGO = (() => {
 
       const parcelado = rota(R, 'post', '/parcelado');
       const sofa = (g) => b.tabelas.transacoes.filter((t) => t.grupo_id === g && t.observacao === 'Sofá');
+      // Cartão CONECTADO não recebe parcela à mão (pedido do dono, 23/12/2026):
+      // as parcelas chegam pelo banco. A moeda se testa com o cartão manual.
+      const recusa = await chamar(parcelado, { grupoId: 'gUSD', userId: 'u1', body: { categoria: 'Casa', observacao: 'Sofá', carteira_nome: 'Nubank Crédito', valor_parcela: 100, num_parcelas: 2 } });
+      eq([recusa.statusCode, recusa.body.codigo, sofa('gUSD').length], [409, 'conta_conectada', 0], '⚠️ parcelado em cartão conectado é recusado');
+      const ofDosCartoes = b.tabelas.wallets.map((w) => [w, w.of_conta_id]);
+      b.tabelas.wallets.forEach((w) => { if (w.tipo === 'Crédito') w.of_conta_id = null; });
       await chamar(parcelado, { grupoId: 'gUSD', userId: 'u1', body: { categoria: 'Casa', observacao: 'Sofá', carteira_nome: 'Nubank Crédito', valor_parcela: 100, num_parcelas: 2 } });
       eq(sofa('gUSD').map((t) => [t.valor, t.moeda, t.valor_moeda]), [[cent(100 / TAXAS.USD), 'BRL', 100], [cent(100 / TAXAS.USD), 'BRL', 100]],
         '⚠️ parcelado pelo painel no cartão em real: R$ 100 por parcela, US$ 19,44 na base');
@@ -816,12 +822,19 @@ const ANTIGO = (() => {
 
       const compra = { acao: 'compra_parcelada', descricao: 'Tênis', numParcelas: 3, valorParcela: 100, valorTotal: 300, categoria: 'Roupas', carteira: 'Nubank Crédito' };
       const tenis = (g) => b.tabelas.transacoes.filter((t) => t.grupo_id === g && t.observacao === 'Tênis');
+      // Cartão conectado: o zap recusa (23/12/2026). A moeda se testa no manual.
+      msgs.length = 0;
+      await parcelas(compra, ctx('gUSD'));
+      ok(tenis('gUSD').length === 0 && /conectad/.test(msgs.join(' ')), `⚠️ zap: parcelado no cartão conectado não grava e explica — veio ${JSON.stringify(msgs)}`);
+      const ofDosCartoes = b.tabelas.wallets.map((w) => [w, w.of_conta_id]);
+      b.tabelas.wallets.forEach((w) => { if (w.tipo === 'Crédito') w.of_conta_id = null; });
       await parcelas(compra, ctx('gUSD'));
       eq(tenis('gUSD').map((t) => [t.valor, t.moeda, t.valor_moeda]), [1, 2, 3].map(() => [cent(100 / TAXAS.USD), 'BRL', 100]),
         '⚠️ zap: "comprei tênis 300 em 3x no nubank" no cartão em real guarda R$ 100 por parcela e US$ 19,44 na base');
       await parcelas(compra, ctx('gBRL'));
       eq(tenis('gBRL').map((t) => [t.valor, 'moeda' in t, 'valor_moeda' in t]), [1, 2, 3].map(() => [100, false, false]),
         'zap, grupo em real: a parcela sai SEM colunas de moeda, como antes');
+      ofDosCartoes.forEach(([w, of]) => { w.of_conta_id = of; });   // volta a ser conectado
 
       // "parcelas": cada compra na moeda do CARTÃO; o total soma na do GRUPO.
       // A 1ª parcela do tênis cai hoje (já cobrada); sobram 2.

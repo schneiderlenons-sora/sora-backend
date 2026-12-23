@@ -143,9 +143,47 @@ const ctx = { phone: '5511999990001', grupoId: 'g1', user: { id: 'u1' } };
       { acao: 'salvar', tipo: 'Gasto', valor: '50', categoria: 'Outros', observacao: 'teste', carteira_nome: conta },
       { ...ctx, mensagem: `gastei 50 no ${conta}` });
     eq(saldo(b, id), esperado, `lançar em ${conta}: saldo ${banco ? 'intacto (é do banco)' : 'anda'}`);
-    ok(b.tabelas.transacoes.length === 1, `lançar em ${conta}: a transação é gravada do mesmo jeito`);
+    // Conta conectada não recebe lançamento à mão (pedido do dono, 23/12/2026):
+    // o banco já traz o gasto, e gravar aqui deixava em dobro.
+    ok(b.tabelas.transacoes.length === (banco ? 0 : 1), `lançar em ${conta}: ${banco ? '⚠️ NÃO grava (o banco traz)' : 'grava'}`);
     ok(/conectada ao seu banco/.test(msgs.join(' ')) === banco,
       `lançar em ${conta}: aviso ${banco ? 'presente' : 'ausente'} — veio ${msgs.join(' | ')}`);
+  }
+
+  console.log('── 4b. ⚠️ sem conta citada: conta conectada nunca é escolhida ──');
+  {
+    const salvar = async (b, mensagem, extra = {}) => {
+      const { req, msgs } = carregar(b);
+      await req('handlers/transacoes.js')(
+        { acao: 'salvar', tipo: 'Gasto', valor: '50', categoria: 'Outros', observacao: 'mercado', ...extra }, { ...ctx, mensagem });
+      return msgs;
+    };
+    // Picpay (banco) + Dinheiro (manual): vai pro Dinheiro, sem perguntar.
+    const b1 = criarBanco(base());
+    await salvar(b1, 'gastei 50 no mercado');
+    eq(b1.tabelas.transacoes.map((t) => t.carteira_nome).join(), 'Dinheiro', 'a única manual é a escolhida');
+    eq(saldo(b1, 'wOF'), 1848.51, 'banco intacto');
+    // Só conta do banco: não grava e explica.
+    const soBanco = base(); soBanco.wallets = soBanco.wallets.filter((w) => w.of_conta_id);
+    const b2 = criarBanco(soBanco);
+    const m2 = await salvar(b2, 'gastei 50 no mercado');
+    eq(b2.tabelas.transacoes.length, 0, '⚠️ só conta do banco: NÃO grava');
+    ok(/conectadas ao banco/.test(m2.join(' ')) && /em dinheiro/.test(m2.join(' ')), `e explica, oferecendo "em dinheiro" — veio ${m2.join(' | ')}`);
+    // ...e "em dinheiro" grava em Dinheiro.
+    const b3 = criarBanco(soBanco);
+    await salvar(b3, 'gastei 50 no mercado em dinheiro');
+    eq(b3.tabelas.transacoes.map((t) => t.carteira_nome).join(), 'Dinheiro', '"em dinheiro" grava em Dinheiro');
+    // Recebimento só com conta do banco: também não grava.
+    const b4 = criarBanco(soBanco);
+    await salvar(b4, 'recebi 50 do joão', { tipo: 'Recebimento' });
+    eq(b4.tabelas.transacoes.length, 0, 'recebimento só com conta do banco: não grava');
+    // Duas manuais + uma do banco: o menu só lista as manuais.
+    const tres = base(); tres.wallets.push({ id: 'wMan2', grupo_id: 'g1', nome: 'Inter', tipo: 'Corrente', saldo: 10, of_conta_id: null, moeda: 'BRL' });
+    const b5 = criarBanco(tres);
+    const m5 = await salvar(b5, 'gastei 50 no mercado');
+    const menu = m5.join(' ');
+    ok(/De qual conta saiu/.test(menu) && /Inter/.test(menu) && /Dinheiro/.test(menu) && !/Picpay/.test(menu),
+      `⚠️ o menu não oferece a conta do banco — veio ${menu}`);
   }
 
   console.log('── 5. mover lançamento de conta (a pergunta "de qual conta saiu?") ──');

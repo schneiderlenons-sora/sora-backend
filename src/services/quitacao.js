@@ -25,6 +25,7 @@ const { ehPagamentoFatura } = require('./categorizar');
 const { hojeSP } = require('./cicloFatura');
 const { moedaBaseDoGrupo, normalizarMoeda } = require('./moeda');
 const { buscarCobrancas } = require('./baixaPrevisao');
+const { nomeConectado } = require('./contaConectada');
 
 // Mesma comparação do `ilike('nome', …)` do PUT (sem curinga): só caixa. Casar
 // por acento aqui e não lá faria a baixa debitar uma conta que o "Ainda não
@@ -178,6 +179,45 @@ async function vincularTransacao(p) {
 }
 
 /**
+ * CONTA CONECTADA AO OPEN FINANCE (migration 241, pedido do dono 23/12/2026):
+ * "marcar como paga" só marca o MÊS como pago. Não cria transação e não mexe em
+ * saldo — quem registra o gasto é o banco. Criar a linha era a duplicata que o
+ * card "Já chegou do banco" vivia juntando (Claude R$ 110 × R$ 113,85).
+ *
+ * ⚠️ Ordem: grava o ajuste ANTES de apagar a previsão pendente. Se a gravação
+ * falhar (sem a 241), nada some e a resposta diz o que houve.
+ */
+async function pagoSemLancamento({ grupoId, rec, competencia, data, valor }) {
+  const { data: linhas, error: e0 } = await supabase.from('transacoes')
+    .select('id, pago, of_tx_id, pluggy_tx_id, dividida_com')
+    .eq('grupo_id', grupoId).eq('recorrencia_id', rec.id).eq('competencia', competencia);
+  if (e0) return { status: 500, body: { erro: e0.message } };
+  // Já resolvida por uma linha de verdade (cobrança amarrada, baixa antiga).
+  const resolvida = (linhas || []).find((t) => t.pago || t.of_tx_id || t.pluggy_tx_id);
+  if (resolvida) return { status: 200, body: { ok: true, id: resolvida.id, jaQuitada: true } };
+
+  const { error } = await supabase.from('previsao_ajustes').upsert({
+    grupo_id: grupoId, recorrencia_id: rec.id, competencia,
+    status: 'pago', nova_data: data, novo_valor: valor,
+  }, { onConflict: 'recorrencia_id,competencia' });
+  if (error) {
+    const faltaMigration = /check constraint|status_check/i.test(error.message || '');
+    return { status: faltaMigration ? 409 : 500, body: faltaMigration
+      ? { erro: 'Esta atualização ainda está sendo liberada. Tente de novo em instantes.', codigo: 'migration_241' }
+      : { erro: error.message } };
+  }
+  // A previsão pendente que o cron criou antes: nunca debitou saldo (pendente e
+  // sem vínculo com o banco), então apagar não devolve nada a conta nenhuma.
+  for (const t of linhas || []) {
+    if (t.pago || t.of_tx_id || t.pluggy_tx_id || t.dividida_com) continue;
+    const { error: errDel } = await supabase.from('transacoes').delete()
+      .eq('id', t.id).eq('grupo_id', grupoId).eq('pago', false).is('of_tx_id', null);
+    if (errDel) console.warn('[quitacao] previsão pendente não saiu:', errDel.message);
+  }
+  return { status: 200, body: { ok: true, semLancamento: true } };
+}
+
+/**
  * Dá baixa numa ocorrência. Devolve `{ status, body }` pra rota responder.
  * @param {{ grupoId, userId, rec, competencia, data?, valor?, carteira_nome?, transacao_id?, hoje?, conferir? }} p
  *   `conferir`: antes de criar, pergunta se a cobrança já não chegou do banco (409).
@@ -193,6 +233,13 @@ async function quitarOcorrencia(p) {
   const valorFinal = Number(p.valor) > 0 ? Number(p.valor) : Number(rec.valor);
 
   const { data: wallets } = await supabase.from('wallets').select('*').eq('grupo_id', grupoId);
+
+  // ── CONTA CONECTADA: só marca o mês (ver `pagoSemLancamento`) ─────────────
+  // A conta é a que a pessoa escolheu no "marcar como paga" ou, sem escolha, a
+  // da própria conta fixa. "Sem conta" e conta manual seguem criando a linha.
+  if (p.sem_conta !== true && nomeConectado(wallets, p.carteira_nome || rec.carteira || null)) {
+    return pagoSemLancamento({ grupoId, rec, competencia, data: dataFinal, valor: valorFinal });
+  }
 
   // ── A COBRANÇA JÁ CHEGOU? ────────────────────────────────────────────────
   // ⚠️ SÓ COM `conferir`: a tela que sabe perguntar manda a marca. Sem ela (app
@@ -306,4 +353,4 @@ async function quitarOcorrencia(p) {
   return { status: 200, body: { ok: true, id: nova.id } };
 }
 
-module.exports = { quitarOcorrencia, carteiraQueDebita, mexeNoSaldo, pagamentoDeOutroMes, ADIANTADO_MAX_DIAS };
+module.exports = { quitarOcorrencia, carteiraQueDebita, mexeNoSaldo, pagamentoDeOutroMes, ADIANTADO_MAX_DIAS, pagoSemLancamento };

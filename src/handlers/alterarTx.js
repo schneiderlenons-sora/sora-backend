@@ -159,6 +159,17 @@ async function alterarTx({ phone, grupoId, data, resolverCarteiraReal }) {
   // por conta e não mexe em saldo. Aqui ela sempre existe (passou pelo
   // `resolverCarteiraReal`), mas o helper é a porta única do projeto.
   if (patch.carteira_nome) {
+    // Lançamento manual não vai pra conta conectada ao Open Finance: o banco
+    // já traz o dele (pedido do dono, 23/12/2026; mesma regra do salvar).
+    if (!tx.of_tx_id && !tx.pluggy_tx_id) {
+      const { nomeConectado, MENSAGEM_CONTA_CONECTADA } = require('../services/contaConectada');
+      const { data: wsCon } = await supabase.from('wallets').select('nome, of_conta_id')
+        .eq('grupo_id', grupoId).not('of_conta_id', 'is', null);
+      if (nomeConectado(wsCon || [], patch.carteira_nome)) {
+        await enviarTexto(phone, `🏦 ${MENSAGEM_CONTA_CONECTADA(`*${patch.carteira_nome}*`)} Se esse gasto já chegou de lá, é só apagar este: *excluir transação ${tx.id_curto}*.`);
+        return;
+      }
+    }
     // Devolve o nome CANONICO da carteira (a grafia que o banco ja tem), ou
     // null se nao deu pra garantir.
     const nomeCanonico = await garantirCarteira(grupoId, patch.carteira_nome);

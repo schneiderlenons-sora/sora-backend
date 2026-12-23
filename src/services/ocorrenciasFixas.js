@@ -82,6 +82,8 @@ function ocorrenciasDeFixas(dados, janela, opcoes = {}) {
         if (aj?.status === 'pulado') continue;
         if (aj?.status === 'movido') continue;   // sai na data nova (passo 2)
         if (vinc.has(chave(r.id, comp))) estado = 'paga';
+        // Paga SEM lançamento (241, conta conectada): o mês está pago.
+        if (aj?.status === 'pago') estado = 'paga';
         // Valor ajustado no Extrato só pra ESTA ocorrência (migration 181).
         if (aj?.status === 'valor' && Number(aj.novo_valor) > 0) valorAjustado = Number(aj.novo_valor);
       }

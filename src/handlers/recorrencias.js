@@ -136,7 +136,7 @@ module.exports = async function handleRecorrencias(data, ctx) {
     const valor = parseFloat(data.valor);
 
     const { data: previstos } = await supabase.from('transacoes')
-      .select('id, id_curto, tipo, valor, observacao, carteira_nome')
+      .select('id, id_curto, tipo, valor, observacao, carteira_nome, recorrencia_id, competencia, of_tx_id')
       .eq('grupo_id', grupoId).eq('pago', false)
       .ilike('observacao', '[Previsto]%')
       .order('data', { ascending: false });
@@ -194,7 +194,35 @@ module.exports = async function handleRecorrencias(data, ctx) {
     // `wallets.saldo` no nativo. Numa conta em coroa, mexer no saldo com o BRL
     // erra ~45%.
     const { data: wallet } = await supabase.from('wallets')
-      .select('id, saldo, moeda').eq('grupo_id', grupoId).ilike('nome', alvo.carteira_nome || 'Dinheiro').maybeSingle();
+      .select('id, saldo, moeda, of_conta_id').eq('grupo_id', grupoId).ilike('nome', alvo.carteira_nome || 'Dinheiro').maybeSingle();
+
+    // ── CONTA CONECTADA (pedido do dono, 23/12/2026) ────────────────────────
+    // O banco traz a cobrança: virar esta previsão em gasto pago deixava em
+    // dobro. Só marca o mês como pago (migration 241) e tira a previsão, que
+    // nunca mexeu em saldo. Previsão solta (sem conta fixa) só sai.
+    if (wallet?.of_conta_id && !alvo.of_tx_id) {
+      const descConf = semPrefixo(alvo.observacao);
+      const hojeConf = new Date().toLocaleDateString('en-CA', { timeZone: 'America/Sao_Paulo' });
+      if (alvo.recorrencia_id && alvo.competencia) {
+        const { pagoSemLancamento } = require('../services/quitacao');
+        const r = await pagoSemLancamento({ grupoId, rec: { id: alvo.recorrencia_id }, competencia: alvo.competencia, data: hojeConf, valor });
+        if (r.status !== 200) {
+          await enviarTexto(phone, `❌ Não consegui confirmar *${descConf}* agora. Tenta de novo em instantes.`);
+          return;
+        }
+      } else {
+        const { error: eDel } = await supabase.from('transacoes').delete()
+          .eq('id', alvo.id).eq('grupo_id', grupoId).eq('pago', false).is('of_tx_id', null);
+        if (eDel) {
+          await enviarTexto(phone, `❌ Não consegui confirmar *${descConf}* agora. Tenta de novo em instantes.`);
+          return;
+        }
+      }
+      const { MENSAGEM_CONTA_CONECTADA } = require('../services/contaConectada');
+      await enviarTexto(phone,
+        `✅ Marquei *${descConf}* como ${alvo.tipo === 'Gasto' ? 'paga' : 'recebida'}.\n\n🏦 ${MENSAGEM_CONTA_CONECTADA(`*${alvo.carteira_nome}*`)} Não anotei outro, pra não ficar em dobro.`);
+      return;
+    }
     // ⚠️ Sem conta encontrada, a moeda é a BASE do grupo (migration 168).
     const baseConf   = await moedaBaseRec(grupoId);
     const moedaConf  = wallet ? normalizarMoedaRec(wallet.moeda) : baseConf;

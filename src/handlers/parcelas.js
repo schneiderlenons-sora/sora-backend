@@ -25,13 +25,14 @@ const { competenciaAtual, competenciaVizinha, cicloPorCompetencia, hojeSP } = re
 // lançamento avulso usa. Ter uma segunda regra aqui foi exatamente o que
 // produziu o relato de "cartão não encontrado" pra um cartão existente.
 const { resolverCarteiraReal } = require('./transacoes');
+const { MENSAGEM_CONTA_CONECTADA } = require('../services/contaConectada');
 
 const ehCredito = (w) => /cr[eé]dito/i.test(String(w && w.tipo || ''));
 
 /** Só os cartões de crédito ATIVOS do grupo. */
 async function listarCartoes(grupoId) {
   const { data } = await supabase.from('wallets')
-    .select('id, nome, tipo, saldo, arquivada, moeda')
+    .select('id, nome, tipo, saldo, arquivada, moeda, of_conta_id')
     .eq('grupo_id', grupoId)
     .order('created_at', { ascending: true });
   return (data || []).filter((w) => !w.arquivada && ehCredito(w));
@@ -309,8 +310,16 @@ module.exports = async function handleParcelas(data, ctx) {
     // Sem cartão citado ("comprei 50 em roupas em 2x") → PERGUNTA, não chuta.
     // Parcelamento mora sempre num cartão específico; escolher sozinho poderia
     // pendurar 12 parcelas no cartão errado.
+    // Cartão conectado ao Open Finance não recebe parcela à mão: a compra e
+    // as parcelas chegam pelo banco (pedido do dono, 23/12/2026). Fica fora
+    // do menu; citado pelo nome, explica (abaixo).
+    const manuais = cartoes.filter((c) => !c.of_conta_id);
     if (!data.carteira) {
-      await pedirCartao(ctx, data, cartoes);
+      if (!manuais.length) {
+        await enviarTexto(phone, `💳 Seus cartões estão conectados ao banco: a compra parcelada chega sozinha pelo Open Finance, com as parcelas na fatura. Não anotei, pra não ficar em dobro.`);
+        return;
+      }
+      await pedirCartao(ctx, data, manuais);
       return;
     }
 
@@ -320,6 +329,10 @@ module.exports = async function handleParcelas(data, ctx) {
       // aí o caminho é escolher um cartão, não mandar criar um que já existe.
       await pedirCartao(ctx, data, cartoes,
         `❓ Não achei um *cartão de crédito* chamado "${data.carteira}".`);
+      return;
+    }
+    if (wallet.of_conta_id) {
+      await enviarTexto(phone, `💳 ${MENSAGEM_CONTA_CONECTADA(`*${wallet.nome}*`)} As parcelas aparecem sozinhas na fatura. Não anotei, pra não ficar em dobro.`);
       return;
     }
     const carteiraNome = wallet.nome;

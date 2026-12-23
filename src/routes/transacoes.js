@@ -667,6 +667,19 @@ router.post('/', auth, exigirPermissao('admin', 'escrita'), async (req, res) => 
       return res.json({ ok: true, somente_recorrencia: true, recorrencia: rec });
     }
 
+    // ── CONTA CONECTADA AO OPEN FINANCE (pedido do dono, 23/12/2026) ─────────
+    // O banco traz o lançamento: gravar um à mão aqui é a duplicata que o card
+    // "Já chegou do banco" vivia juntando. Recusa o que nasce PAGO (gasto,
+    // receita, estorno). O PENDENTE passa: é previsão (Extrato futuro), não
+    // mexe em saldo e a absorção automática do sync o junta com a cobrança.
+    const { ehConectada, MENSAGEM_CONTA_CONECTADA } = require('../services/contaConectada');
+    if (ehConectada(walletReal) && !ehFuturo && pago !== false) {
+      return res.status(409).json({
+        codigo: 'conta_conectada',
+        erro: `${MENSAGEM_CONTA_CONECTADA(walletReal.nome)} Se foi em dinheiro ou em outra conta, escolha uma conta manual.`,
+      });
+    }
+
     const idCurto = Math.random().toString(36).substring(2, 8).toUpperCase();
 
     const linha = {
@@ -786,9 +799,14 @@ router.post('/parcelado', auth, exigirPermissao('admin', 'escrita'), async (req,
     if (!(vp > 0)) return res.status(400).json({ erro: 'Valor da parcela inválido.' });
 
     // Parcelado é só em CARTÃO DE CRÉDITO.
-    const { data: wsGrupo } = await supabase.from('wallets').select('id, nome, tipo, saldo, moeda').eq('grupo_id', grupoId);
+    const { data: wsGrupo } = await supabase.from('wallets').select('id, nome, tipo, saldo, moeda, of_conta_id').eq('grupo_id', grupoId);
     const card = (wsGrupo || []).find(w => normNome(w.nome) === normNome(carteira_nome) && w.tipo === 'Crédito');
     if (!card) return res.status(400).json({ erro: 'Compra parcelada só pode ser lançada em um cartão de crédito.' });
+    // Cartão conectado: as parcelas chegam pelo banco (ver POST /).
+    const { ehConectada, MENSAGEM_CONTA_CONECTADA } = require('../services/contaConectada');
+    if (ehConectada(card)) {
+      return res.status(409).json({ codigo: 'conta_conectada', erro: `${MENSAGEM_CONTA_CONECTADA(card.nome)} As parcelas aparecem sozinhas na fatura.` });
+    }
 
     // Cartão fora da moeda base do grupo (migration 168): o valor digitado está
     // na moeda DO CARTÃO — a parcela guarda o original em `valor_moeda` (é o

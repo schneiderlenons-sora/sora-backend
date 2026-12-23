@@ -5,6 +5,7 @@ const { enviarTexto, enviarMenu, enviarImagem, enviarBotaoLink } = require('../s
 // fora da janela de 24h e o texto livre falharia calado pra essa pessoa.
 const { verificarLimite } = require('../services/limites');
 const { resolvidasNoMes } = require('../services/resolvidasNoMes');
+const { nomeConectado, MENSAGEM_CONTA_CONECTADA } = require('../services/contaConectada');
 // Conta do Open Finance nunca tem saldo ajustado à mão (regra de ouro).
 const { moverSaldo, gravarSaldo, avisoContaDoBanco } = require('../services/saldoCarteira');
 const { analisarGastos } = require('../services/ia');
@@ -370,14 +371,14 @@ async function listarContasAtivas(grupoId) {
   if (!grupoId) return [];
   const { data, error } = await supabase
     .from('wallets')
-    .select('id, nome, tipo, arquivada')
+    .select('id, nome, tipo, arquivada, of_conta_id')
     .eq('grupo_id', grupoId)
     .order('created_at', { ascending: true });
   if (error) {
     // Fallback: schema sem coluna arquivada → busca sem ela
     const { data: d2 } = await supabase
       .from('wallets')
-      .select('id, nome, tipo')
+      .select('id, nome, tipo, of_conta_id')
       .eq('grupo_id', grupoId)
       .order('created_at', { ascending: true });
     return d2 || [];
@@ -445,6 +446,32 @@ module.exports = async function handleTransacoes(data, ctx) {
     // chutamos na padrão; PERGUNTAMOS de qual conta foi (mais abaixo).
     const contaCitadaNaoResolvida = !!data.carteira_nome && !carteiraNome;
 
+    // ── CONTA CONECTADA AO OPEN FINANCE (pedido do dono, 23/12/2026) ─────────
+    // O banco traz o lançamento sozinho: anotar aqui deixava o gasto EM DOBRO
+    // (e era o que o card "Já chegou do banco" vivia juntando). Conta conectada
+    // citada → não grava e diz o porquê. A padrão conectada é ignorada e o menu
+    // de "de qual conta saiu?" só oferece conta manual. Mesma regra do painel
+    // (POST /transacoes responde 409 'conta_conectada').
+    const contasDoGrupo = await listarContasAtivas(grupoId);
+    const ehConectadaTx = (nome) => nomeConectado(contasDoGrupo, nome);
+    if (carteiraNome && ehConectadaTx(carteiraNome)) {
+      await enviarTexto(phone,
+        `🏦 ${MENSAGEM_CONTA_CONECTADA(`*${carteiraNome}*`)} Não anotei, pra não ficar em dobro.\n\n` +
+        `Se foi em dinheiro ou em outra conta, me manda de novo dizendo qual.\n` +
+        'Ex: `gastei 50 no mercado em dinheiro`');
+      return;
+    }
+    // "em dinheiro" / "em espécie" sem carteira com esse nome: é Dinheiro. Só
+    // em grupo com conta conectada (é a saída que a mensagem acima oferece);
+    // nos outros o fluxo segue idêntico ao de antes.
+    const temConectada = contasDoGrupo.some((c) => c.of_conta_id);
+    const falouDinheiro = /\b(em|no|de|com|pelo)\s+dinheiro\b|\bem\s+esp[eé]cie\b/i.test(ctx.mensagem || '');
+    const citouSoDinheiro = !data.carteira_nome || /dinheiro|esp[eé]cie/i.test(data.carteira_nome);
+    if (temConectada && !carteiraNome && falouDinheiro && citouSoDinheiro) {
+      carteiraNome = 'Dinheiro';
+      contasAtivas = contasDoGrupo;   // não cair no "você ainda não tem contas"
+    }
+
     // Texto limpo (sem o nome da conta resolvida + "débito/crédito/pix/dinheiro")
     // usado pra categorizar E pra virar a descrição.
     const textoCat = limparReferenciaConta(ctx.mensagem || data.observacao || '', carteiraNome);
@@ -480,6 +507,8 @@ module.exports = async function handleTransacoes(data, ctx) {
     // Caso 2: wallet padrão — só quando o user NÃO tentou especificar conta.
     if (!carteiraNome && !contaCitadaNaoResolvida) {
       carteiraNome = await buscarWalletPadrao(user?.id);
+      // Padrão conectada não recebe lançamento (ver acima): escolhe abaixo.
+      if (carteiraNome && ehConectadaTx(carteiraNome)) carteiraNome = null;
     }
 
     // REGRA: recebimento NÃO cai em cartão de crédito (não dá pra receber num
@@ -494,9 +523,22 @@ module.exports = async function handleTransacoes(data, ctx) {
     if (!carteiraNome) {
       if (!contasAtivas.length) contasAtivas = await listarContasAtivas(grupoId);
       // Recebimento só considera contas bancárias (exclui cartões de crédito).
+      // Conta conectada NUNCA é elegível: o banco já traz o lançamento.
+      const conectadas = contasAtivas.filter(c => c.of_conta_id);
+      const manuais = contasAtivas.filter(c => !c.of_conta_id);
       const elegiveis = data.tipo === 'Recebimento'
-        ? contasAtivas.filter(c => c.tipo !== 'Crédito')
-        : contasAtivas;
+        ? manuais.filter(c => c.tipo !== 'Crédito')
+        : manuais;
+
+      // Só tem conta conectada (ou nenhuma manual que sirva): não chuta.
+      if (!elegiveis.length && conectadas.length) {
+        const nomes = conectadas.slice(0, 3).map(c => `*${c.nome}*`).join(', ');
+        await enviarTexto(phone,
+          `🏦 Suas contas (${nomes}) estão conectadas ao banco: o que sai delas chega sozinho pelo Open Finance, então não anotei, pra não ficar em dobro.\n\n` +
+          'Se foi em dinheiro, me manda de novo assim:\n' +
+          'Ex: `gastei 50 no mercado em dinheiro`');
+        return;
+      }
 
       if (elegiveis.length === 1) {
         // Caso 3: auto-elege a única conta elegível
@@ -747,6 +789,14 @@ module.exports = async function handleTransacoes(data, ctx) {
     // Transferência mexe em duas contas: trocar uma ponta aqui erraria o saldo.
     if (tx.tipo === 'Transferência') {
       await enviarTexto(phone, `🔁 Sua última movimentação foi uma transferência (*${tx.observacao}*). Para corrigir, mande *excluir transação ${tx.id_curto}* e transfira de novo.`);
+      return;
+    }
+
+    // Lançamento manual não vai pra conta conectada: o banco já traz o dele
+    // (mesma regra do salvar). Ele fica onde está; quem decide é a pessoa.
+    if (!tx.of_tx_id && !tx.pluggy_tx_id && nomeConectado(await listarContasAtivas(grupoId), novaCarteira)) {
+      await enviarTexto(phone,
+        `🏦 ${MENSAGEM_CONTA_CONECTADA(`*${novaCarteira}*`)} Se esse gasto já chegou de lá, é só apagar este: *excluir transação ${tx.id_curto}*.`);
       return;
     }
 

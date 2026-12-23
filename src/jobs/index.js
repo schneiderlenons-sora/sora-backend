@@ -459,6 +459,23 @@ cron.schedule('0 * * * *', async () => {
     // (relato de set/2026). Mexeu na regra, mexa lá — não volte a copiar.
     const resolvidasNoMes = await resolvidasDoMes(recorrencias, ymSP);
 
+    // ── CONTA CONECTADA AO OPEN FINANCE (pedido do dono, 23/12/2026) ─────────
+    // O banco traz a cobrança: a conta fixa nela é SÓ LEMBRETE, qualquer que
+    // seja o modo gravado (services/contaConectada.modoEfetivo). Uma leitura só,
+    // das carteiras conectadas da base inteira. ⚠️ Tolerante: se falhar, o mapa
+    // fica vazio e o cron se comporta como antes.
+    const conectadasPorGrupo = new Map();
+    try {
+      const { data: wsCon, error: eCon } = await supabase.from('wallets')
+        .select('grupo_id, nome, of_conta_id').not('of_conta_id', 'is', null);
+      if (eCon) console.warn('[cron contas fixas] carteiras conectadas:', eCon.message);
+      for (const w of wsCon || []) {
+        if (!conectadasPorGrupo.has(w.grupo_id)) conectadasPorGrupo.set(w.grupo_id, []);
+        conectadasPorGrupo.get(w.grupo_id).push(w);
+      }
+    } catch (e) { console.warn('[cron contas fixas] carteiras conectadas:', e.message); }
+    const { modoEfetivo } = require('../services/contaConectada');
+
     // Acumula por telefone → UMA mensagem. Um balde por MODO, porque o que a
     // Sora promete é diferente em cada um e prometer errado a faz parecer
     // quebrada:
@@ -482,7 +499,7 @@ cron.schedule('0 * * * *', async () => {
       // ── MODO DE LANÇAMENTO (migration 112) ────────────────────────────────
       // Escolha do usuário, por conta fixa. Sem a migration, `modo_lancamento`
       // vem undefined e tudo segue como antes ('lancar').
-      const modo = rec.modo_lancamento || 'lancar';
+      const modo = modoEfetivo(rec, conectadasPorGrupo.get(rec.grupo_id) || []);
       const querLembrete = rec.lembrete === undefined || rec.lembrete === null ? true : !!rec.lembrete;
 
       // 'nao_lancar' → a Sora NÃO cria transação nenhuma (nem paga, nem

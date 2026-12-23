@@ -2,7 +2,8 @@
 // "ESTA CONTA FIXA JÁ FOI RESOLVIDA NESTE MÊS?" — fonte única.
 //
 // Resolvida = já PAGA (existe transação amarrada à recorrência na competência
-// do mês) ou PULADA (`previsao_ajustes.status = 'pulado'`). Nos dois casos ela
+// do mês), PAGA SEM LANÇAMENTO (`status = 'pago'`, conta conectada, 241) ou
+// PULADA (`previsao_ajustes.status = 'pulado'`). Nos casos todos ela
 // não deve mais aparecer como "ainda vai vencer", nem ser relançada.
 //
 // ⚠️ POR QUE EXISTE: a regra nasceu dentro do cron (JOB 1A), que relançava
@@ -42,7 +43,7 @@ async function resolvidasNoMes(recorrencias, ym) {
         .in('recorrencia_id', ids).eq('competencia', ym)
         .then((r) => r, () => ({ data: [] })),
       supabase.from('previsao_ajustes').select('recorrencia_id')
-        .in('recorrencia_id', ids).eq('competencia', ym).eq('status', 'pulado')
+        .in('recorrencia_id', ids).eq('competencia', ym).in('status', ['pulado', 'pago'])
         .then((r) => r, () => ({ data: [] })),
     ]);
     for (const t of txV.data || []) resolvidas.add(t.recorrencia_id);

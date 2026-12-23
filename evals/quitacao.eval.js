@@ -35,15 +35,22 @@ function criarBanco(inicial) {
   function from(nome) {
     const filtros = [];
     const ordens = [];
-    let modo = 'select', payload = null, retornar = false, unica = null, limite = null;
+    let modo = 'select', payload = null, retornar = false, unica = null, limite = null, conflito = null;
     const api = {
       select() { if (modo !== 'select') retornar = true; return api; },
       insert(p) { modo = 'insert'; payload = p; return api; },
       update(p) { modo = 'update'; payload = p; return api; },
-      upsert(p) { modo = 'upsert'; payload = p; return api; },
+      upsert(p, o) { modo = 'upsert'; payload = p; conflito = o?.onConflict || null; return api; },
       delete() { modo = 'delete'; return api; },
       eq(c, v) { filtros.push((r) => r[c] === v); return api; },
-      ilike(c, v) { filtros.push((r) => String(r[c] ?? '').toLowerCase() === String(v ?? '').toLowerCase()); return api; },
+      ilike(c, v) {
+        // '%' é coringa (ex.: '[Previsto]%'); sem ele, igualdade sem caixa.
+        const pad = String(v ?? '');
+        if (!pad.includes('%')) { filtros.push((r) => String(r[c] ?? '').toLowerCase() === pad.toLowerCase()); return api; }
+        const esc = (x) => x.replace(/[.*+?^${}()|[\]\\]/g, (m) => '\\' + m);
+        const re = new RegExp('^' + pad.split('%').map(esc).join('.*') + '$', 'i');
+        filtros.push((r) => re.test(String(r[c] ?? ''))); return api;
+      },
       is(c, v) { filtros.push((r) => (r[c] ?? null) === v); return api; },
       not(c, op, v) { filtros.push((r) => (r[c] ?? null) !== v); return api; },
       gte(c, v) { filtros.push((r) => r[c] >= v); return api; },
@@ -76,7 +83,18 @@ function criarBanco(inicial) {
         t.push(...novas);
         return responder(novas);
       }
-      if (modo === 'upsert') return { data: null, error: null };
+      if (modo === 'upsert') {
+        // CHECK da 241 ausente: o banco recusa o status novo.
+        if (nome === 'previsao_ajustes' && tabelas.__semMigration241) {
+          return { data: null, error: { message: 'new row violates check constraint "previsao_ajustes_status_check"' } };
+        }
+        const cols = String(conflito || '').split(',').map((c) => c.trim()).filter(Boolean);
+        for (const p of Array.isArray(payload) ? payload : [payload]) {
+          const achou = cols.length && t.find((x) => cols.every((c) => x[c] === p[c]));
+          if (achou) Object.assign(achou, p); else t.push({ id: `${nome}-${++seq}`, ...p });
+        }
+        return { data: null, error: null };
+      }
       let alvo = t.filter((r) => filtros.every((f) => f(r)));
       if (modo === 'update') {
         alvo.forEach((r) => Object.assign(r, payload));
@@ -125,6 +143,10 @@ function carregarRotas(banco) {
     fundir: (body) => chamar(handler(transacoes, 'post', '/fundir'), { body }),
     cobrancas: (query) => chamar(handler(previstos, 'get', '/cobrancas/:phone'), { query }),
     quitar: (body) => chamar(handler(previstos, 'post', '/quitar'), { body }),
+    ocorrencias: (query = {}) => chamar(handler(previstos, 'get', '/ocorrencias/:phone'), { query }),
+    removerAjuste: (body) => chamar(handler(previstos, 'delete', '/ajuste'), { body }),
+    criarTx: (body) => chamar(handler(transacoes, 'post', '/'), { body }),
+    parcelado: (body) => chamar(handler(transacoes, 'post', '/parcelado'), { body }),
     editar: (id, body) => chamar(handler(transacoes, 'put', '/:id'), { params: { id }, body }),
     apagar: (id) => chamar(handler(transacoes, 'delete', '/:id'), { params: { id } }),
   };
@@ -233,14 +255,14 @@ const linhas = (banco, rec) => banco.tabelas.transacoes.filter((t) => t.recorren
   console.log('── 5. ⚠️ Open Finance: saldo do banco não é tocado ──');
   {
     const b = criarBanco(cenario()); const r = carregarRotas(b);
-    const q = await r.quitar({ recorrencia_id: 'r-of', competencia: COMP, data: HOJE, valor: 120, carteira_nome: 'Nubank' });
-    eq(q.statusCode, 200, 'baixa em conta OF funciona');
-    eq(linhas(b, 'r-of').length, 1, 'linha criada');
-    eq(saldo(b, 'w-of'), 900, '⚠️ baixa não debita conta OF');
-    await r.editar(linhas(b, 'r-of')[0].id, { pago: false });
+    // Linha antiga (de antes da 241) numa conta OF: PUT e DELETE seguem sem
+    // tocar o saldo. A baixa NOVA nessa conta não cria linha (§14).
+    b.tabelas.transacoes.push({ id: 'tx-of-velha', grupo_id: 'g1', tipo: 'Gasto', valor: 120, categoria: 'Casa', carteira_nome: 'Nubank',
+      data: HOJE, pago: true, of_tx_id: null, recorrencia_id: 'r-of', competencia: '2020-01' });
+    await r.editar('tx-of-velha', { pago: false });
     eq(saldo(b, 'w-of'), 900, 'PUT não mexe (já era assim)');
-    await r.editar(linhas(b, 'r-of')[0].id, { pago: true });
-    await r.apagar(linhas(b, 'r-of')[0].id);
+    await r.editar('tx-of-velha', { pago: true });
+    await r.apagar('tx-of-velha');
     eq(saldo(b, 'w-of'), 900, '⚠️ DELETE de linha paga em conta OF não estorna (antes somava 120)');
   }
   console.log('  ok');
@@ -420,14 +442,17 @@ const linhas = (banco, rec) => banco.tabelas.transacoes.filter((t) => t.recorren
   };
   const corpoClaude = { recorrencia_id: 'r-claude', competencia: COMP, data: HOJE, valor: 110, carteira_nome: 'Nubank' };
 
-  console.log('── 12. ⚠️ "marcar como paga" com a cobrança já no extrato: PERGUNTA ──');
+  console.log('── 12. "marcar como paga" com a cobrança já no extrato ──');
   {
     const b = criarBanco(comCobranca()); const r = carregarRotas(b);
     const lista = await r.cobrancas({ recorrencia_id: 'r-claude', competencia: COMP });
     eq(lista.body.candidatas.map((x) => x.id).join(), 'tx-claude', 'o seletor recebe a mesma sugestão');
+    // Conta conectada (241): não pergunta mais, só marca o mês.
     const q = await r.quitar({ ...corpoClaude, conferir: true });
-    eq(q.statusCode, 409, '⚠️ responde 409'); eq(q.body.codigo, 'cobranca_ja_chegou', 'com o código');
-    eq(q.body.candidatas.length, 1, 'e a cobrança'); eq(linhas(b, 'r-claude').length, 0, '⚠️ sem gravar NADA');
+    eq(q.statusCode, 200, '⚠️ conta conectada: não pergunta'); eq(q.body.semLancamento, true, 'marca sem lançamento');
+    eq(linhas(b, 'r-claude').length, 0, '⚠️ sem gravar NADA em transações'); eq(b.tabelas.transacoes.length, 1, 'só a cobrança do banco');
+    b.tabelas.previsao_ajustes = [];
+    // "Foi esta" (vínculo explícito) continua amarrando.
     const v = await r.quitar({ ...corpoClaude, transacao_id: 'tx-claude' });
     eq(v.body.vinculada, true, '"foi esta" amarra'); eq(b.tabelas.transacoes.length, 1, '⚠️ um gasto só');
     eq(b.tabelas.transacoes[0].valor, 113.85, 'com o valor do banco');
@@ -437,9 +462,9 @@ const linhas = (banco, rec) => banco.tabelas.transacoes.filter((t) => t.recorren
   {
     const b = criarBanco(comCobranca()); const r = carregarRotas(b);
     const q = await r.quitar(corpoClaude);
-    eq(q.statusCode, 200, '"não foi nenhuma destas" (sem conferir) registra como sempre'); eq(linhas(b, 'r-claude').length, 1, 'linha criada');
+    eq(q.statusCode, 200, 'sem conferir, conta conectada: 200'); eq(linhas(b, 'r-claude').length, 0, '⚠️ nenhuma linha criada');
     const toque2 = await r.quitar({ ...corpoClaude, conferir: true });
-    eq(toque2.body.jaQuitada, true, '⚠️ segundo toque depois de paga: não volta a perguntar');
+    eq(toque2.statusCode, 200, 'segundo toque: 200'); eq(b.tabelas.previsao_ajustes.length, 1, '⚠️ um ajuste só (upsert)');
     const b2 = criarBanco(comCobranca()); b2.tabelas.transacoes = []; const r2 = carregarRotas(b2);
     eq((await r2.quitar({ ...corpoClaude, conferir: true })).statusCode, 200, 'sem cobrança parecida: nem pergunta');
     const semBanco = comCobranca(); semBanco.wallets.forEach((w) => { w.of_conta_id = null; });
@@ -459,9 +484,12 @@ const linhas = (banco, rec) => banco.tabelas.transacoes.filter((t) => t.recorren
   {
     const pend = (o = {}) => ({ id: 'tx-prev', grupo_id: 'g1', tipo: 'Gasto', valor: 110, categoria: 'Assinaturas', observacao: 'Claude', carteira_nome: 'Nubank',
       data: HOJE, pago: false, of_tx_id: null, recorrencia_id: 'r-claude', competencia: COMP, created_at: '000001', ...o });
+    const b0 = criarBanco(comCobranca([pend()])); const r0 = carregarRotas(b0);
+    const p = await r0.quitar({ ...corpoClaude, conferir: true });
+    eq(p.statusCode, 200, 'com a previsão pendente: marca sem lançamento');
+    eq(b0.tabelas.transacoes.map((t) => t.id).join(), 'tx-claude', '⚠️ a previsão pendente sai, a cobrança fica');
+    eq(b0.tabelas.previsao_ajustes[0]?.status, 'pago', 'mês marcado como pago');
     const b = criarBanco(comCobranca([pend()])); const r = carregarRotas(b);
-    const p = await r.quitar({ ...corpoClaude, conferir: true });
-    eq(p.statusCode, 409, 'com a previsão pendente também pergunta'); eq(b.tabelas.transacoes[1].pago, false, 'e ela continua pendente');
     const v = await r.quitar({ ...corpoClaude, transacao_id: 'tx-claude' });
     eq(v.body.vinculada, true, '⚠️ amarra (antes respondia "já quitada" sem fazer nada)');
     eq(b.tabelas.transacoes.map((t) => t.id).join(), 'tx-claude', '⚠️ a previsão sai e sobra a cobrança');
@@ -503,6 +531,111 @@ const linhas = (banco, rec) => banco.tabelas.transacoes.filter((t) => t.recorren
     await recusa({}, { valor: 300 }, 'valor longe demais');
     await recusa({}, { observacao: 'Padaria', categoria: 'Padaria' }, 'outra coisa');
     await recusa({ dividida_com: 'Ana' }, {}, 'gasto dividido');
+  }
+  console.log('  ok');
+
+  console.log('── 15. ⚠️ conta CONECTADA: "marcar como paga" não cria lançamento (241) ──');
+  {
+    const b = criarBanco(cenario()); const r = carregarRotas(b);
+    const q = await r.quitar({ recorrencia_id: 'r-of', competencia: COMP, data: HOJE, valor: 120 });
+    eq(q.statusCode, 200, 'sem conta escolhida, vale a da conta fixa (Nubank, conectada)');
+    eq(q.body.semLancamento, true, 'responde semLancamento');
+    eq(b.tabelas.transacoes.length, 0, '⚠️ NENHUMA transação criada');
+    eq(saldo(b, 'w-of'), 900, 'saldo do banco intacto');
+    const aj = b.tabelas.previsao_ajustes;
+    eq(aj.length, 1, 'um ajuste'); eq(aj[0].status, 'pago', 'status pago');
+    eq(aj[0].novo_valor, 120, 'guarda o valor'); eq(aj[0].nova_data, HOJE, 'e a data');
+
+    const o = await r.ocorrencias({ de: COMP, ate: COMP });
+    const sint = (o.body.quitacoes || []).find((x) => x.recorrenciaId === 'r-of');
+    eq(!!sint, true, '/ocorrencias devolve o mês como quitação');
+    eq(sint?.pago, true, 'paga'); eq(sint?.transacaoId, null, 'sem transação'); eq(sint?.semLancamento, true, 'marcada semLancamento');
+    eq((o.body.ajustes || []).some((x) => x.status === 'pago'), false, '⚠️ o "pago" NÃO vai na lista de ajustes (as telas o leriam como pulado/movido)');
+
+    // Desfazer = apagar o ajuste.
+    await r.removerAjuste({ recorrencia_id: 'r-of', competencia: COMP });
+    eq(b.tabelas.previsao_ajustes.length, 0, '"Ainda não paguei" apaga o ajuste');
+  }
+  {
+    // Conta fixa de conta MANUAL, paga escolhendo a conectada: também sem linha.
+    const b = criarBanco(cenario()); const r = carregarRotas(b);
+    await r.quitar({ recorrencia_id: 'r-saude', competencia: COMP, data: HOJE, valor: 1700, carteira_nome: 'nubank' });
+    eq(b.tabelas.transacoes.length, 0, '⚠️ escolheu a conectada (grafia diferente): sem linha');
+    eq(saldo(b, 'w-inter'), 5217.71, 'e a manual não é debitada');
+    // Conta fixa da conectada, paga escolhendo a MANUAL: cria e debita (como sempre).
+    await r.quitar({ recorrencia_id: 'r-of', competencia: COMP, data: HOJE, valor: 120, carteira_nome: 'Inter PJ' });
+    eq(linhas(b, 'r-of').length, 1, 'saiu da manual: linha criada'); eq(saldo(b, 'w-inter'), 5097.71, 'e debitada');
+    // "Sem conta" numa conta fixa da conectada: segue o caminho antigo (linha sem conta).
+    const b2 = criarBanco(cenario()); const r2 = carregarRotas(b2);
+    await r2.quitar({ recorrencia_id: 'r-of', competencia: COMP, data: HOJE, valor: 120, sem_conta: true });
+    eq(linhas(b2, 'r-of').length, 1, '"sem conta" registra como antes'); eq(saldo(b2, 'w-of'), 900, 'sem tocar no banco');
+  }
+  {
+    // Sem a 241: recusa, e NADA some (a previsão pendente fica).
+    const base = cenario();
+    base.transacoes = [{ id: 'tx-prev-of', grupo_id: 'g1', tipo: 'Gasto', valor: 120, categoria: 'Casa', carteira_nome: 'Nubank',
+      data: HOJE, pago: false, of_tx_id: null, recorrencia_id: 'r-of', competencia: COMP }];
+    const b = criarBanco(base); b.tabelas.__semMigration241 = true; const r = carregarRotas(b);
+    const q = await r.quitar({ recorrencia_id: 'r-of', competencia: COMP, data: HOJE, valor: 120 });
+    eq(q.statusCode, 409, '⚠️ sem a 241: 409'); eq(q.body.codigo, 'migration_241', 'com o código');
+    eq(b.tabelas.transacoes.length, 1, '⚠️ a previsão pendente NÃO foi apagada'); eq(b.tabelas.transacoes[0].pago, false, 'nem paga');
+    // Com a 241: a previsão pendente sai.
+    const b2 = criarBanco(base); const r2 = carregarRotas(b2);
+    await r2.quitar({ recorrencia_id: 'r-of', competencia: COMP, data: HOJE, valor: 120 });
+    eq(b2.tabelas.transacoes.length, 0, 'com a 241: a previsão pendente sai (nunca mexeu em saldo)');
+    eq(saldo(b2, 'w-of'), 900, 'saldo intacto');
+    // Mês já resolvido por linha do banco amarrada: não grava ajuste.
+    const b3 = criarBanco({ ...base, transacoes: [{ ...base.transacoes[0], pago: true, of_tx_id: 'of-1' }] }); const r3 = carregarRotas(b3);
+    const q3 = await r3.quitar({ recorrencia_id: 'r-of', competencia: COMP, data: HOJE, valor: 120 });
+    eq(q3.body.jaQuitada, true, 'cobrança já amarrada: já quitada'); eq(b3.tabelas.previsao_ajustes.length, 0, 'sem ajuste');
+  }
+  console.log('  ok');
+
+  console.log('── 16. ⚠️ lançamento manual em conta conectada é recusado no painel ──');
+  {
+    const b = criarBanco(cenario()); const r = carregarRotas(b);
+    const ontem = new Date(Date.now() - 864e5).toLocaleDateString('en-CA', { timeZone: 'America/Sao_Paulo' });
+    const t1 = await r.criarTx({ tipo: 'Gasto', valor: 50, categoria: 'Mercado', carteira_nome: 'Nubank', data: ontem });
+    eq(t1.statusCode, 409, '⚠️ gasto pago na conectada: 409'); eq(t1.body.codigo, 'conta_conectada', 'com o código');
+    eq(b.tabelas.transacoes.length, 0, 'nada gravado'); eq(saldo(b, 'w-of'), 900, 'saldo intacto');
+    const t2 = await r.criarTx({ tipo: 'Recebimento', valor: 50, categoria: 'Outros', carteira_nome: 'NUBANK', data: ontem });
+    eq(t2.statusCode, 409, 'receita também (grafia diferente)');
+    const t3 = await r.criarTx({ tipo: 'Gasto', valor: 50, categoria: 'Mercado', carteira_nome: 'Nubank', data: ontem, pago: false });
+    eq(t3.statusCode === 409, false, 'pendente (previsão) passa');
+    const t4 = await r.criarTx({ tipo: 'Gasto', valor: 50, categoria: 'Mercado', carteira_nome: 'Inter PJ', data: ontem });
+    eq(t4.statusCode === 409, false, 'conta manual passa');
+    b.tabelas.wallets.push({ id: 'w-card', grupo_id: 'g1', nome: 'Nubank Crédito', tipo: 'Crédito', saldo: 0, of_conta_id: 'acc-2' });
+    const p = await r.parcelado({ carteira_nome: 'Nubank Crédito', valor_parcela: 100, num_parcelas: 3, data: ontem });
+    eq(p.statusCode, 409, '⚠️ parcelado no cartão conectado: 409');
+  }
+  console.log('  ok');
+
+  console.log('── 17. ⚠️ "confirmar internet 130" (zap) em conta conectada ──');
+  {
+    const prev = (o = {}) => ({ id: 'tx-prev', id_curto: 'ABC123', grupo_id: 'g1', tipo: 'Gasto', valor: 120, observacao: '[Previsto] Internet',
+      carteira_nome: 'Nubank', data: HOJE, pago: false, of_tx_id: null, recorrencia_id: 'r-of', competencia: COMP, ...o });
+    const rodar = async (linha) => {
+      const base = cenario(); base.transacoes = [linha];
+      const b = criarBanco(base); carregarRotas(b);
+      const raiz = path.resolve(__dirname, '../src');
+      const msgs = []; const mf = path.join(raiz, 'services/mensageiro.js');
+      require.cache[mf] = { id: mf, filename: mf, loaded: true,
+        exports: { enviarTexto: async (p, t) => { msgs.push(t); }, enviarMenu: async () => {}, enviarBotaoLink: async () => {}, enviarImagem: async () => {} } };
+      delete require.cache[path.join(raiz, 'handlers/recorrencias.js')];
+      await require(path.join(raiz, 'handlers/recorrencias.js'))({ acao: 'confirmar_previsto', termo: 'internet', valor: '130' }, { phone: 'x', grupoId: 'g1', user: { id: 'u1' } });
+      return { b, msgs };
+    };
+    const { b, msgs } = await rodar(prev());
+    eq(b.tabelas.transacoes.length, 0, '⚠️ a previsão sai e NENHUM gasto pago é criado');
+    eq(b.tabelas.previsao_ajustes[0]?.status, 'pago', 'o mês fica pago (ajuste)');
+    eq(b.tabelas.previsao_ajustes[0]?.novo_valor, 130, 'com o valor confirmado');
+    eq(saldo(b, 'w-of'), 900, 'saldo do banco intacto');
+    eq(/conectada ao seu banco/.test(msgs.join(' ')), true, 'e a resposta explica');
+    const solta = await rodar(prev({ recorrencia_id: null, competencia: null }));
+    eq(solta.b.tabelas.transacoes.length, 0, 'previsão solta (sem conta fixa): só sai');
+    const manual = await rodar(prev({ carteira_nome: 'Inter PJ' }));
+    eq(manual.b.tabelas.transacoes[0]?.pago, true, 'conta manual: confirma como sempre (vira paga)');
+    eq(saldo(manual.b, 'w-inter'), 5087.71, 'e debita');
   }
   console.log('  ok');
 
