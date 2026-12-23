@@ -12,7 +12,7 @@ let ok = 0; const falhas = [];
 const eq = (a, b, m) => (JSON.stringify(a) === JSON.stringify(b) ? ok++ : falhas.push(`${m}\n     veio ${JSON.stringify(a)}\n     era  ${JSON.stringify(b)}`));
 // ── Banco de mentira ─────────────────────────────────────────────────
 function bancoFalso(tabelas) {
-  const est = { erroEm: null, aoLer: null };
+  const est = { erroEm: null, aoLer: null, chave: ['user_id', 'calendario_id'] };
   const db = {
     est, tabelas,
     from(t) {
@@ -24,12 +24,17 @@ function bancoFalso(tabelas) {
         lte(c, v) { filtros.push((l) => l[c] <= v); return q; },
         range(a, b) { faixa = [a, b]; return q; }, maybeSingle() { um = true; return q; },
         update(d) { op = 'update'; dados = d; return q; }, delete() { op = 'delete'; return q; },
-        upsert(d) { op = 'upsert'; dados = d; return q; },
+        upsert(d) { op = 'upsert'; dados = d; return q; }, insert(d) { op = 'insert'; dados = d; return q; },
         then(res) {
           if (est.erroEm === t) return res({ data: null, error: { message: 'banco caiu' } });
           let linhas = (tabelas[t] || []).filter((l) => filtros.every((f) => f(l)));
           if (op === 'update') linhas.forEach((l) => Object.assign(l, JSON.parse(JSON.stringify(dados))));
           if (op === 'delete') tabelas[t] = tabelas[t].filter((l) => !linhas.includes(l));
+          if (op === 'insert') {
+            if ((tabelas[t] || []).some((x) => est.chave.every((k) => x[k] === dados[k]))) return res({ data: null, error: { code: '23505', message: 'duplicate key' } });
+            tabelas[t].push({ opcoes: {}, created_at: new Date(Date.now() + tabelas[t].length).toISOString(), ...JSON.parse(JSON.stringify(dados)) });
+            return res({ data: null, error: null });
+          }
           if (op === 'upsert') {
             const l = tabelas[t].find((x) => x.user_id === dados.user_id);
             if (l) Object.assign(l, dados); else tabelas[t].push({ opcoes: {}, eventos: {}, ids: {}, ...dados });
@@ -48,16 +53,18 @@ function bancoFalso(tabelas) {
 }
 
 // ── Microsoft de mentira ─────────────────────────────────────────────
-const ms = { cals: {}, evs: {}, chamadas: 0, revogado: false, falharApos: null, escopo: O.ESCOPO, n: 0, giro: 0, aoGravar: null, recusar: null, tokens: 0 };
+const ms = { conta: 'a@outlook.com', tokens_de: {}, cals: {}, evs: {}, chamadas: 0, revogado: false, falharApos: null, escopo: O.ESCOPO, n: 0, giro: 0, aoGravar: null, recusar: null, tokens: 0 };
 global.fetch = async (url, o = {}) => {
   const resp = (status, j) => ({ ok: status < 300, status, json: async () => { if (j === undefined) throw Error('vazio'); return j; } });
   if (url.includes('/oauth2/v2.0/token')) {
     ms.tokens++;
     const c = Object.fromEntries(o.body);
     if (ms.revogado) return resp(400, { error: 'invalid_grant' });
-    if (!c.code && !/^r\d+$/.test(c.refresh_token)) return resp(400, { error: 'invalid_grant' });
-    return resp(200, { access_token: 'a', scope: `openid ${ms.escopo}`, refresh_token: `r${++ms.giro}`,
-      ...(c.code ? { id_token: `x.${Buffer.from('{"preferred_username":"a@outlook.com"}').toString('base64url')}.y` } : {}) });
+    if (!c.code && (!/^r\d+$/.test(c.refresh_token) || !ms.tokens_de[c.refresh_token])) return resp(400, { error: 'invalid_grant' });
+    const dono = c.code ? ms.conta : ms.tokens_de[c.refresh_token];
+    const r = `r${++ms.giro}`; ms.tokens_de[r] = dono;
+    return resp(200, { access_token: `at:${dono}`, scope: `openid ${ms.escopo}`, refresh_token: r,
+      ...(c.code ? { id_token: `x.${Buffer.from(JSON.stringify({ preferred_username: dono })).toString('base64url')}.y` } : {}) });
   }
   ms.chamadas++;
   if (ms.falharApos != null && ms.falharApos-- <= 0) return resp(503, { error: { code: 'ServiceNotAvailable' } });
@@ -66,16 +73,18 @@ global.fetch = async (url, o = {}) => {
   const b = o.body ? JSON.parse(o.body) : null;
   const m = o.method || 'GET';
   const nf = () => resp(404, { error: { code: 'ErrorItemNotFound' } });
+  const quem = String(o.headers?.Authorization || '').replace('Bearer at:', '').toLowerCase();
+  const meu = (cid) => ms.cals[cid] && ms.cals[cid].conta === quem;
   if (p[1] === 'calendars' && p.length === 2) {
     if (m === 'POST') {
-      if (Object.values(ms.cals).some((c) => c.nome === b.name)) return resp(409, { error: { code: 'ErrorFolderExists' } });
-      const id = `cal${++ms.n}`; ms.cals[id] = { nome: b.name }; return resp(201, { id });
+      if (Object.values(ms.cals).some((c) => c.nome === b.name && c.conta === quem)) return resp(409, { error: { code: 'ErrorFolderExists' } });
+      const id = `cal${++ms.n}`; ms.cals[id] = { nome: b.name, conta: quem }; return resp(201, { id });
     }
-    return resp(200, { value: Object.entries(ms.cals).filter(([, c]) => c.nome === 'Sora').map(([id]) => ({ id })) });
+    return resp(200, { value: Object.entries(ms.cals).filter(([, c]) => c.nome === 'Sora' && c.conta === quem).map(([id]) => ({ id })) });
   }
   if (p[1] === 'calendars') {
     const cid = p[2];
-    if (!ms.cals[cid]) return nf();
+    if (!meu(cid)) return nf();
     if (p.length === 3) {
       if (m === 'DELETE') { delete ms.cals[cid]; for (const [k, e] of Object.entries(ms.evs)) if (e.cal === cid) delete ms.evs[k]; return resp(204); }
       return resp(200, { id: cid });
@@ -94,7 +103,7 @@ global.fetch = async (url, o = {}) => {
   }
   if (p[1] === 'events') {
     const e = ms.evs[p[2]];
-    if (!e || !ms.cals[e.cal]) return nf();
+    if (!e || !meu(e.cal)) return nf();
     if (m === 'DELETE') { delete ms.evs[p[2]]; return resp(204); }
     ms.evs[p[2]] = { ...e, ...b }; return resp(200, { id: p[2] });
   }
@@ -230,6 +239,81 @@ const noOutlook = (cid) => Object.values(ms.evs).filter((e) => e.cal === cid).ma
   eq([erro, db.tabelas[T].length], [true, 1], 'Microsoft fora do ar ao desconectar: avisa e mantém');
   eq([await O.desconectar('u1', true, db), db.tabelas[T].length, ms.cals[novo]], [{ apagado: true }, 0, undefined], 'desconectar e apagar');
   eq(await O.desconectar('u1', true, db), { apagado: false }, 'desconectar de novo não quebra');
+
+  // 5. Mais de uma conta Microsoft (migration 243)
+  ms.conta = 'w@empresa.com';
+  const db2 = bancoFalso({
+    users: [{ id: 'u2', grupo_ativo: 'g2', plano: 'premium', email: 'u2@y.z' }], [T]: [],
+    compromissos: [{ id: 'c1', user_id: 'u2', titulo: 'Reunião', data: d(3), hora: '10:00' }],
+    consultas: [], tarefas: [{ id: 't1', user_id: 'u2', titulo: 'Relatório', data_vencimento: d(2), concluida: false }], aniversarios: [],
+  });
+  const linhas2 = () => db2.tabelas[T];
+  const daConta = (email) => linhas2().find((l) => l.email_outlook === email);
+  const rodar2 = async () => { linhas2().forEach((l) => { l.sync_em = new Date(Date.now() - 1000).toISOString(); }); return O.sincronizarPendentes({ db: db2 }); };
+  const conectar2 = (email) => { ms.conta = email; return O.concluirConexao({ code: 'c', state: O.criarState('u2') }, db2); };
+
+  eq(await conectar2('w@empresa.com'), 'ok', 'conecta a do trabalho');
+  daConta('w@empresa.com').opcoes = { tarefas: false };
+  await rodar2();
+  const calW = daConta('w@empresa.com').calendario_id;
+  eq(noOutlook(calW), ['Reunião'], 'trabalho recebe (sem tarefas, como escolhido)');
+  eq(await conectar2('p@outlook.com'), 'ok', 'conecta a pessoal também');
+  const calP = daConta('p@outlook.com').calendario_id;
+  eq([linhas2().length, calP !== calW, ms.cals[calP].conta, daConta('p@outlook.com').opcoes], [2, true, 'p@outlook.com', { tarefas: false }],
+    'duas conexões, cada uma com o calendário da própria conta, com as mesmas opções');
+  await rodar2();
+  eq([noOutlook(calW), noOutlook(calP)], [['Reunião'], ['Reunião']], 'o mesmo conteúdo vai para as duas');
+  db2.tabelas.compromissos.push({ id: 'c2', user_id: 'u2', titulo: 'Almoço', data: d(4), hora: '12:00' });
+  db2.tabelas.compromissos[0].titulo = 'Reunião 2';
+  await rodar2();
+  eq([noOutlook(calW), noOutlook(calP)], [['Almoço', 'Reunião 2'], ['Almoço', 'Reunião 2']], 'criou e editou: as duas mudam, sem duplicar');
+  const tokW = daConta('w@empresa.com').refresh_token;
+  eq(await conectar2('P@Outlook.com'), 'ok', 'reconectar a pessoal (e-mail com outra caixa)');
+  eq([linhas2().length, linhas2()[1].calendario_id, daConta('w@empresa.com').refresh_token], [2, calP, tokW],
+    'reconectar: mesma linha e mesmo calendário, e a do trabalho fica intacta');
+  linhas2()[1].email_outlook = 'p@outlook.com';
+  await rodar2();
+  eq(noOutlook(calP), ['Almoço', 'Reunião 2'], 'reconectada: segue sem duplicar');
+
+  // Acesso retirado numa conta só: a outra segue
+  for (const [r, dono] of Object.entries(ms.tokens_de)) if (dono === 'w@empresa.com') delete ms.tokens_de[r];
+  db2.tabelas.compromissos.push({ id: 'c3', user_id: 'u2', titulo: 'Médico', data: d(6) });
+  await rodar2();
+  eq([daConta('w@empresa.com').status, daConta('p@outlook.com').status, noOutlook(calP).includes('Médico'), noOutlook(calW).includes('Médico')],
+    ['reconectar', 'ativa', true, false], 'a do trabalho perdeu o acesso: só ela para');
+  eq(await conectar2('w@empresa.com'), 'ok', 'reconectou a do trabalho');
+  await rodar2();
+  eq([daConta('w@empresa.com').status, daConta('w@empresa.com').calendario_id, noOutlook(calW)], ['ativa', calW, ['Almoço', 'Médico', 'Reunião 2']], 'voltou no mesmo calendário e completou');
+
+  // Limite de contas
+  eq(await conectar2('t@hotmail.com'), 'ok', '3ª conta');
+  const nCals = Object.keys(ms.cals).length;
+  eq([await conectar2('q@live.com'), linhas2().length, Object.keys(ms.cals).length], ['limite', 3, nCals], 'mais de 3: recusa sem criar calendário');
+  eq(await conectar2('t@hotmail.com'), 'ok', 'no limite, reconectar uma que já existe ainda pode');
+
+  // Desconectar uma só
+  const idP = O.idDaConta(daConta('p@outlook.com'));
+  eq(await O.desconectar('u2', true, db2).then(() => 'foi', (e) => (e.escolher ? 'pediu a conta' : e.message)), 'pediu a conta', 'várias contas: desconectar exige dizer qual');
+  eq(await O.desconectar('u2', true, db2, 'nao-existe'), { apagado: false }, 'conta que não é dela: nada acontece');
+  eq([linhas2().length, !!ms.cals[calP]], [3, true], '…e nada foi apagado');
+  eq(await O.desconectar('u2', true, db2, idP), { apagado: true }, 'desconecta e apaga só a pessoal');
+  eq([linhas2().length, !!daConta('p@outlook.com'), ms.cals[calP], !!ms.cals[calW]], [2, false, undefined, true], 'a do trabalho e o calendário dela ficam');
+  db2.tabelas.compromissos.push({ id: 'c4', user_id: 'u2', titulo: 'Academia', data: d(7) });
+  await rodar2();
+  eq(noOutlook(calW).includes('Academia'), true, 'a que ficou continua recebendo');
+  const conf = await O.conferir('u2', db2);
+  eq([conf.length, conf.map((c) => c.email).sort(), conf.find((c) => c.email === 'w@empresa.com').eventos.length], [2, ['t@hotmail.com', 'w@empresa.com'], 4], 'conferir mostra cada conta');
+  eq(O.idDaConta({ calendario_id: 'x' }) === O.idDaConta({ calendario_id: 'x' }) && O.idDaConta({ calendario_id: 'x' }).length === 16, true, 'id da conta: curto e estável');
+
+  // Antes da 243 (chave ainda é só user_id): a 2ª conta não entra e não deixa calendário solto
+  const db3 = bancoFalso({ users: [{ id: 'u3', grupo_ativo: 'g3', plano: 'premium' }], [T]: [], compromissos: [], consultas: [], tarefas: [], aniversarios: [] });
+  db3.est.chave = ['user_id'];
+  const conectar3 = (email) => { ms.conta = email; return O.concluirConexao({ code: 'c', state: O.criarState('u3') }, db3); };
+  eq(await conectar3('um@outlook.com'), 'ok', 'sem a 243: a 1ª conta conecta');
+  eq(await conectar3('um@outlook.com'), 'ok', 'sem a 243: reconectar a mesma funciona');
+  const antesCals = Object.values(ms.cals).filter((c) => c.conta === 'dois@outlook.com').length;
+  eq([await conectar3('dois@outlook.com').then(() => 'ok', () => 'erro'), db3.tabelas[T].length], ['erro', 1], 'sem a 243: a 2ª conta é recusada');
+  eq(Object.values(ms.cals).filter((c) => c.conta === 'dois@outlook.com').length, antesCals, '…e o calendário criado nela é desfeito');
 
   console.log(`outlook-agenda: ${ok} ok, ${falhas.length} falha(s)`);
   falhas.forEach((f) => console.log('  ❌', f));

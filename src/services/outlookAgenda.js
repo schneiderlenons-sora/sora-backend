@@ -37,6 +37,31 @@ const MAX_OPERACOES = 150;
 const MIN = 60000;
 const RENOVAR_TOKEN_DIAS = 30;
 const TABELA = 'outlook_agenda_conexoes';
+// Mais de uma conta Microsoft por cliente (migration 243): a chave da conexão é
+// (user_id, calendario_id) e o mesmo conteúdo vai para todas. Sem a 243 a 2ª
+// conta só não entra (a chave antiga é user_id).
+const MAX_CONTAS = 3;
+/** Id curto e estável da conexão para a tela (o calendario_id é enorme). */
+const idDaConta = (con) => crypto.createHash('sha256').update(String(con.calendario_id)).digest('hex').slice(0, 16);
+const mesmoEmail = (a, b) => !!a && !!b && String(a).toLowerCase() === String(b).toLowerCase();
+
+/** Todas as conexões do cliente, a mais antiga primeiro. */
+async function contasDe(userId, campos, db) {
+  const { data, error } = await db.from(TABELA).select(campos).eq('user_id', userId).order('created_at');
+  if (error) throw new Error(error.message);
+  return data || [];
+}
+
+/** Uma conexão: a do id pedido, ou a única que existe. */
+function escolherConta(contas, contaId) {
+  if (contaId) return contas.find((c) => idDaConta(c) === contaId) || null;
+  if (contas.length > 1) {
+    const e = new Error('escolha a conta');
+    e.escolher = true;
+    throw e;
+  }
+  return contas[0] || null;
+}
 
 const banco = () => require('../db/supabase');
 const env = (k) => String(process.env[k] || '').trim();
@@ -180,7 +205,7 @@ async function tokenDeAcesso(con, db) {
   if (t.refresh_token && db) {
     const novo = cifrar(t.refresh_token);
     const { error } = await db.from(TABELA).update({ refresh_token: novo, token_em: new Date().toISOString() })
-      .eq('user_id', con.user_id).eq('refresh_token', con.refresh_token);
+      .eq('user_id', con.user_id).eq('calendario_id', con.calendario_id).eq('refresh_token', con.refresh_token);
     if (!error) con.refresh_token = novo;
   }
   return t.access_token;
@@ -242,7 +267,7 @@ async function criarCalendario(g) {
 }
 
 // ── Conectar / desconectar ───────────────────────────────────────────
-/** @returns {Promise<'ok'|'expirado'|'sem-permissao'|'erro'>} */
+/** @returns {Promise<'ok'|'expirado'|'sem-permissao'|'limite'|'erro'>} */
 async function concluirConexao({ code, state }, db = banco()) {
   if (!configurado()) return 'erro';
   const userId = lerState(state);
@@ -256,18 +281,21 @@ async function concluirConexao({ code, state }, db = banco()) {
     email = j.email || j.preferred_username || null;
   } catch { /* só exibição */ }
 
-  const { data: antiga, error } = await db.from(TABELA).select('calendario_id').eq('user_id', userId).maybeSingle();
-  if (error) throw new Error(error.message);
+  const contas = await contasDe(userId, 'calendario_id, email_outlook, opcoes', db);
   const g = api(t.access_token);
   const agora = new Date().toISOString();
   const linha = {
     user_id: userId, email_outlook: email, refresh_token: cifrar(t.refresh_token), token_em: agora,
     status: 'ativa', sync_em: agora, ultimo_erro: null,
   };
+  // A MESMA conta Microsoft (reconectar) é achada pelo e-mail; sem e-mail
+  // guardado, pelo calendário "Sora" dela, que é reaproveitado logo abaixo.
+  let alvo = contas.find((c) => mesmoEmail(c.email_outlook, email)) || null;
+  if (!alvo && contas.length >= MAX_CONTAS) return 'limite';
   let criado = false;
-  // Reconectou a MESMA conta: segue no calendário (e nos ids) que já existem.
-  if (antiga && await calendarioExiste(g, antiga.calendario_id)) {
-    linha.calendario_id = antiga.calendario_id;
+  if (alvo && await calendarioExiste(g, alvo.calendario_id)) {
+    // Reconectou: segue no calendário (e nos ids) que já existem.
+    linha.calendario_id = alvo.calendario_id;
   } else {
     const c = await criarCalendario(g);
     criado = !c.adotado;
@@ -275,9 +303,18 @@ async function concluirConexao({ code, state }, db = banco()) {
     linha.eventos = {};
     // Calendário reaproveitado: os eventos de antes são achados pela chave.
     linha.ids = c.adotado ? { __procurar: true } : {};
+    alvo = alvo || contas.find((x) => x.calendario_id === c.id) || null;
   }
-  const { error: eGravar } = await db.from(TABELA).upsert(linha, { onConflict: 'user_id' });
+  let eGravar;
+  if (alvo) {
+    ({ error: eGravar } = await db.from(TABELA).update(linha).eq('user_id', userId).eq('calendario_id', alvo.calendario_id));
+  } else {
+    // Conta nova: as opções (o que enviar) são as mesmas das outras contas.
+    if (contas[0]?.opcoes) linha.opcoes = contas[0].opcoes;
+    ({ error: eGravar } = await db.from(TABELA).insert({ eventos: {}, ids: {}, ...linha }));
+  }
   if (eGravar) {
+    // (Sem a 243, a 2ª conta cai aqui: a chave ainda é só user_id.)
     if (criado) await g('DELETE', cal(linha.calendario_id)).catch(() => {});
     throw new Error(eGravar.message);
   }
@@ -288,9 +325,8 @@ async function concluirConexao({ code, state }, db = banco()) {
  * Apaga a conexão (e o calendário, se pedido). A Microsoft não tem como o app
  * revogar o próprio acesso: a pessoa tira em account.live.com/consent/Manage.
  */
-async function desconectar(userId, apagarCalendario, db = banco()) {
-  const { data: con, error } = await db.from(TABELA).select('user_id, refresh_token, calendario_id').eq('user_id', userId).maybeSingle();
-  if (error) throw new Error(error.message);
+async function desconectar(userId, apagarCalendario, db = banco(), contaId = null) {
+  const con = escolherConta(await contasDe(userId, 'user_id, refresh_token, calendario_id', db), contaId);
   if (!con) return { apagado: false };
   let apagado = false;
   if (apagarCalendario) {
@@ -302,16 +338,21 @@ async function desconectar(userId, apagarCalendario, db = banco()) {
       else if (e.passageiro) throw e;
     }
   }
-  const { error: eDel } = await db.from(TABELA).delete().eq('user_id', userId);
+  const { error: eDel } = await db.from(TABELA).delete().eq('user_id', userId).eq('calendario_id', con.calendario_id);
   if (eDel) throw new Error(eDel.message);
   return { apagado };
 }
 
-/** O que está DE VERDADE no calendário "Sora" (suporte e teste). Só leitura. */
+/** O que está DE VERDADE em cada calendário "Sora" (suporte e teste). Só leitura. */
 async function conferir(userId, db = banco()) {
-  const { data: con, error } = await db.from(TABELA).select('user_id, refresh_token, calendario_id').eq('user_id', userId).maybeSingle();
-  if (error) throw new Error(error.message);
-  if (!con) return null;
+  const contas = await contasDe(userId, 'user_id, refresh_token, calendario_id, email_outlook', db);
+  if (!contas.length) return null;
+  const r = [];
+  for (const con of contas) r.push({ conta: idDaConta(con), email: con.email_outlook, eventos: await eventosDoCalendario(con, db) });
+  return r;
+}
+
+async function eventosDoCalendario(con, db) {
   const g = api(await tokenDeAcesso(con, db));
   const eventos = [];
   let url = `${cal(con.calendario_id)}/events?$top=500&$select=subject,start,end,isAllDay,recurrence,isReminderOn,reminderMinutesBeforeStart`;
@@ -431,14 +472,15 @@ async function sincronizar(con, { db = banco(), feed = null, agora = Date.now() 
 /** O cron: pega quem está na hora. Sem ninguém, é uma consulta pequena. */
 async function sincronizarPendentes({ db = banco(), limite = 12 } = {}) {
   if (!configurado()) return { desligado: true };
-  const { data: fila, error } = await db.from(TABELA).select('user_id')
+  const { data: fila, error } = await db.from(TABELA).select('user_id, calendario_id')
     .eq('status', 'ativa').lte('sync_em', new Date().toISOString()).order('sync_em').limit(limite);
   if (error) return { erro: error.message };
   const total = { clientes: 0, operacoes: 0, falhas: 0 };
-  await require('./emParalelo').mapEmOrdem(fila || [], 3, async ({ user_id }) => {
+  // Cada conta Microsoft é uma conexão: sincroniza e reserva uma por vez.
+  await require('./emParalelo').mapEmOrdem(fila || [], 3, async ({ user_id, calendario_id }) => {
     const reserva = new Date(Date.now() + 10 * MIN).toISOString();
     const { data: con } = await db.from(TABELA).update({ sync_em: reserva })
-      .eq('user_id', user_id).eq('status', 'ativa').lte('sync_em', new Date().toISOString())
+      .eq('user_id', user_id).eq('calendario_id', calendario_id).eq('status', 'ativa').lte('sync_em', new Date().toISOString())
       .select('*').maybeSingle();
     if (!con) return;
     let r;
@@ -453,7 +495,7 @@ async function sincronizarPendentes({ db = banco(), limite = 12 } = {}) {
         .eq('user_id', user_id).eq('calendario_id', con.calendario_id).eq('refresh_token', con.refresh_token);
     }
     await db.from(TABELA).update({ sync_em: new Date(Date.now() + em * MIN).toISOString() })
-      .eq('user_id', user_id).eq('sync_em', reserva);
+      .eq('user_id', user_id).eq('calendario_id', con.calendario_id).eq('sync_em', reserva);
     total.clientes++;
     total.operacoes += feitas;
     if (campos.ultimo_erro) {
@@ -467,4 +509,5 @@ async function sincronizarPendentes({ db = banco(), limite = 12 } = {}) {
 module.exports = {
   ESCOPO, PROP, configurado, liberadoPara, cifrar, decifrar, criarState, lerState, urlDeConexao, paraOutlook,
   concluirConexao, desconectar, conferir, sincronizar, sincronizarPendentes,
+  MAX_CONTAS, idDaConta, contasDe,
 };

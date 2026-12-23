@@ -13,12 +13,17 @@ const ERRO = 'Não consegui falar com a Microsoft agora. Tente de novo em instan
 router.get('/status', auth, async (req, res) => {
   try {
     if (!await G.liberadoPara(req.authUser.id)) return res.json({ disponivel: false });
-    const { data, error } = await supabase.from(TABELA)
-      .select('email_outlook, status, opcoes, ultima_sync').eq('user_id', req.authUser.id).maybeSingle();
+    // Mais de uma conta Microsoft (243). Os campos soltos são os da 1ª conta
+    // (tela antiga em cache); `contas` é a lista.
+    const { data: lista, error } = await supabase.from(TABELA)
+      .select('calendario_id, email_outlook, status, opcoes, ultima_sync').eq('user_id', req.authUser.id).order('created_at');
     if (error) return res.json({ disponivel: false });
+    const data = (lista || [])[0];
     res.json({
       disponivel: true, conectado: !!data, status: data?.status || null, email: data?.email_outlook || null,
       opcoes: lerOpcoes(data?.opcoes), ultima_sync: data?.ultima_sync || null,
+      contas: (lista || []).map((c) => ({ id: G.idDaConta(c), email: c.email_outlook || null, status: c.status, ultima_sync: c.ultima_sync || null })),
+      max_contas: G.MAX_CONTAS,
     });
   } catch { res.json({ disponivel: false }); }
 });
@@ -52,7 +57,9 @@ router.post('/callback', async (req, res) => {
 
 router.put('/opcoes', auth, exigir, async (req, res) => {
   try {
-    const { data, error } = await supabase.from(TABELA).select('opcoes').eq('user_id', req.authUser.id).maybeSingle();
+    // As opções valem para todas as contas conectadas.
+    const { data: lista, error } = await supabase.from(TABELA).select('opcoes').eq('user_id', req.authUser.id).order('created_at').limit(1);
+    const data = (lista || [])[0];
     if (error || !data) return res.status(404).json({ erro: 'Conecte a agenda do Outlook primeiro.' });
     const opcoes = lerOpcoes(data.opcoes);
     for (const k of Object.keys(OPCOES_PADRAO)) if (typeof req.body?.[k] === 'boolean') opcoes[k] = req.body[k];
@@ -66,15 +73,18 @@ router.put('/opcoes', auth, exigir, async (req, res) => {
 // O que está no Outlook agora, só da própria pessoa logada (suporte e teste).
 router.get('/conferir', auth, async (req, res) => {
   try {
-    res.json({ eventos: await G.conferir(req.authUser.id) });
+    const contas = await G.conferir(req.authUser.id);
+    res.json({ eventos: contas ? contas[0].eventos : null, contas });
   } catch (e) { res.status(502).json({ erro: ERRO, motivo: e.motivo || null }); }
 });
 
 // Sem `exigir`: quem conectou sempre pode desconectar.
 router.delete('/', auth, async (req, res) => {
   try {
-    res.json({ ok: true, ...await G.desconectar(req.authUser.id, req.body?.apagar === true) });
+    const conta = typeof req.body?.conta === 'string' ? req.body.conta : null;
+    res.json({ ok: true, ...await G.desconectar(req.authUser.id, req.body?.apagar === true, undefined, conta) });
   } catch (e) {
+    if (e.escolher) return res.status(400).json({ erro: 'Escolha qual conta desconectar.' });
     console.error('📆 Outlook: desconectar falhou —', e.message);
     res.status(502).json({ erro: ERRO });
   }
