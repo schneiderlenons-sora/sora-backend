@@ -409,5 +409,5 @@ async function sincronizarPendentes({ db = banco(), limite = 12 } = {}) {
 
 module.exports = {
   ESCOPO, configurado, liberadoPara, cifrar, decifrar, criarState, lerState, urlDeConexao,
-  concluirConexao, desconectar, conferir, sincronizar, sincronizarPendentes, temAgenda,
+  concluirConexao, desconectar, conferir, sincronizar, sincronizarPendentes, temAgenda, lerAgenda,
 };

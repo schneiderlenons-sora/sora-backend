@@ -2699,6 +2699,21 @@ cron.schedule('* * * * *', async () => {
 }, { noOverlap: true });
 console.log('   • A cada minuto — Google Agenda de quem conectou');
 
+// ─────────────────────────────────────────────────────────────────
+// JOB 1Z — A cada minuto: AGENDA DO OUTLOOK (migration 240), Sora → Outlook.
+// Mesma regra do 1X. Sem as variáveis da Microsoft ou sem a 240, não faz nada.
+// Ver services/outlookAgenda.js.
+// ─────────────────────────────────────────────────────────────────
+cron.schedule('* * * * *', async () => {
+  try {
+    const r = await require('../services/outlookAgenda').sincronizarPendentes();
+    if (r.operacoes || r.falhas) console.log('📆 Outlook:', JSON.stringify(r));
+  } catch (e) {
+    console.log('📆 Outlook falhou:', e.message);
+  }
+}, { noOverlap: true });
+console.log('   • A cada minuto — agenda do Outlook de quem conectou');
+
 // A linha que diz, no log do Render, se ESTE servidor manda lembrete. Na troca
 // de região é por ela (e pelo `crons` do /health) que se confere qual dos dois
 // está com os crons — nunca os dois.

@@ -162,6 +162,7 @@
     "eval:conectar-so-cartao": "node evals/conectarSoCartao.eval.js",
     "eval:notas-painel": "node evals/notasPainel.eval.js",
     "eval:google-agenda": "node evals/googleAgenda.eval.js",
+    "eval:outlook-agenda": "node evals/outlookAgenda.eval.js",
     "eval:compromisso-periodo": "node evals/compromissoPeriodo.eval.js",
     "eval:espaco-drive": "node evals/espacoDrive.eval.js",
     "eval:aniversarios": "node evals/aniversarios.eval.js",
