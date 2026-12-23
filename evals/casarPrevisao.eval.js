@@ -244,7 +244,7 @@ console.log('── 9. colunas da consulta ──');
   const REAIS = new Set(['id', 'grupo_id', 'tipo', 'categoria', 'valor', 'dia_vencimento', 'descricao', 'carteira',
     'ativa', 'created_at', 'updated_at', 'criado_por', 'valor_variavel', 'ultimo_previsto_ym', 'modo_lancamento',
     'lembrete', 'ultimo_lembrete_dia', 'frequencia', 'dia_semana', 'mes_vencimento', 'repeticoes', 'data_inicio',
-    'data_fim', 'lembrete_dias', 'moeda', 'valor_moeda', 'taxa_brl']);
+    'data_fim', 'lembrete_dias', 'moeda', 'valor_moeda', 'taxa_brl', 'intervalo_dias']);
   const { COLUNAS_RECORRENCIA } = require('../src/services/baixaPrevisao');
   const pedidas = COLUNAS_RECORRENCIA.split(',').map((c) => c.trim());
   const inexistentes = pedidas.filter((c) => !REAIS.has(c));
