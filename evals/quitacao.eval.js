@@ -52,6 +52,7 @@ function criarBanco(inicial) {
         filtros.push((r) => re.test(String(r[c] ?? ''))); return api;
       },
       is(c, v) { filtros.push((r) => (r[c] ?? null) === v); return api; },
+      like(c, v) { const pre = String(v).replace(/%$/, ''); filtros.push((r) => String(r[c] ?? '').startsWith(pre)); return api; },
       not(c, op, v) { filtros.push((r) => (r[c] ?? null) !== v); return api; },
       gte(c, v) { filtros.push((r) => r[c] >= v); return api; },
       lte(c, v) { filtros.push((r) => r[c] <= v); return api; },
@@ -144,6 +145,7 @@ function carregarRotas(banco) {
     quitar: (body) => chamar(handler(previstos, 'post', '/quitar'), { body }),
     ocorrencias: (query = {}) => chamar(handler(previstos, 'get', '/ocorrencias/:phone'), { query }),
     removerAjuste: (body) => chamar(handler(previstos, 'delete', '/ajuste'), { body }),
+    ajuste: (body) => chamar(handler(previstos, 'post', '/ajuste'), { body }),
     criarTx: (body) => chamar(handler(transacoes, 'post', '/'), { body }),
     parcelado: (body) => chamar(handler(transacoes, 'post', '/parcelado'), { body }),
     editar: (id, body) => chamar(handler(transacoes, 'put', '/:id'), { params: { id }, body }),
@@ -633,6 +635,140 @@ const linhas = (banco, rec) => banco.tabelas.transacoes.filter((t) => t.recorren
     const manual = await rodar(prev({ carteira_nome: 'Inter PJ' }));
     eq(manual.b.tabelas.transacoes[0]?.pago, true, 'conta manual: confirma como sempre (vira paga)');
     eq(saldo(manual.b, 'w-inter'), 5087.71, 'e debita');
+  }
+  console.log('  ok');
+
+  // ── 18. Conta que cai VÁRIAS vezes no mês: "Paguei" e "Pular" por VEZ ────
+  // Pedido do dono (23/12/2026): barbeiro quinzenal de R$ 40 = R$ 80 no mês;
+  // "Paguei" deixa R$ 40 de 80, e "pular" não deixa a Sora lançar nada.
+  console.log('── 18. Paguei/Pular por vez (a cada X dias) ──');
+  {
+    const D1 = `${COMP}-01`, D21 = `${COMP}-21`;
+    const barbeiro = (o = {}) => ({ id: 'r-barb', grupo_id: 'g1', tipo: 'Gasto', valor: 40, categoria: 'Beleza', descricao: 'Barbeiro',
+      carteira: 'Inter PJ', frequencia: 'dias', intervalo_dias: 20, data_inicio: D1, modo: 'nao_lancar', ...o });
+    const montar = (extra = {}) => {
+      const base = cenario(); base.recorrencias.push(barbeiro(extra.rec)); base.transacoes = extra.transacoes || []; base.previsao_ajustes = extra.ajustes || [];
+      const b = criarBanco(base); return { b, r: carregarRotas(b) };
+    };
+    const pend = (o = {}) => ({ id: 'tx-p1', grupo_id: 'g1', tipo: 'Gasto', valor: 40, carteira_nome: 'Inter PJ', data: D1, pago: false,
+      recorrencia_id: 'r-barb', competencia: COMP, created_at: '000001', of_tx_id: null, ...o });
+
+    // a) Paguei sem dizer qual: a vez mais antiga; o 2º toque, a seguinte; o 3º, nada.
+    {
+      const { b, r } = montar();
+      const q1 = await r.quitar({ recorrencia_id: 'r-barb', competencia: COMP, data: D1, valor: 40, carteira_nome: 'Inter PJ' });
+      eq(q1.statusCode, 200, '18a 1º Paguei responde 200');
+      eq(q1.body.ocorrencia, D1, '18a 1º Paguei quita a vez do dia 01');
+      eq(saldo(b, 'w-inter'), 5177.71, '18a debita só R$ 40 (não o mês todo)');
+      const q2 = await r.quitar({ recorrencia_id: 'r-barb', competencia: COMP, data: D21, valor: 40, carteira_nome: 'Inter PJ' });
+      eq(q2.body.ocorrencia, D21, '⚠️ 18a 2º Paguei quita a do dia 21 (antes: "já quitada" o mês todo)');
+      eq(linhas(b, 'r-barb').length, 2, '18a duas linhas, uma por vez');
+      eq(saldo(b, 'w-inter'), 5137.71, '18a R$ 80 debitados ao todo');
+      const q3 = await r.quitar({ recorrencia_id: 'r-barb', competencia: COMP, data: D21, valor: 40, carteira_nome: 'Inter PJ' });
+      eq(q3.body.jaQuitada, true, '18a 3º Paguei: tudo pago, nada muda');
+      eq(saldo(b, 'w-inter'), 5137.71, '18a saldo intacto no 3º toque');
+      // A mesma vez pedida duas vezes (toque duplo): resolve uma só.
+      const { b: b2, r: r2 } = montar();
+      await r2.quitar({ recorrencia_id: 'r-barb', competencia: COMP, data: D1, valor: 40, carteira_nome: 'Inter PJ', ocorrencia: D1 });
+      const dup = await r2.quitar({ recorrencia_id: 'r-barb', competencia: COMP, data: D1, valor: 40, carteira_nome: 'Inter PJ', ocorrencia: D1 });
+      eq(dup.body.jaQuitada, true, '18a toque duplo na mesma vez: "já quitada"');
+      eq(linhas(b2, 'r-barb').length, 1, '18a toque duplo: uma linha só');
+      const fora = await r2.quitar({ recorrencia_id: 'r-barb', competencia: COMP, data: D1, valor: 40, carteira_nome: 'Inter PJ', ocorrencia: '1999-01-01' });
+      eq(fora.statusCode, 400, '18a ocorrência de outro mês: 400');
+    }
+
+    // b) Pular UMA vez: o Paguei seguinte vai pra próxima; pagar a pulada é recusado.
+    {
+      const { b, r } = montar();
+      const p = await r.ajuste({ recorrencia_id: 'r-barb', competencia: D1, status: 'pulado' });
+      eq(p.statusCode, 200, '18b pular a vez do dia 01 responde 200');
+      const q = await r.quitar({ recorrencia_id: 'r-barb', competencia: COMP, data: D21, valor: 40, carteira_nome: 'Inter PJ' });
+      eq(q.body.ocorrencia, D21, '18b o Paguei vai pra vez do dia 21');
+      const q2 = await r.quitar({ recorrencia_id: 'r-barb', competencia: COMP, data: D1, valor: 40, carteira_nome: 'Inter PJ', ocorrencia: D1 });
+      eq(q2.statusCode, 409, '18b pagar a vez pulada: 409');
+      const des = await r.removerAjuste({ recorrencia_id: 'r-barb', competencia: D1 });
+      eq(des.statusCode, 200, '18b desfazer o pulo de um dia responde 200');
+      eq(b.tabelas.previsao_ajustes.length, 0, '18b o pulo saiu');
+      const naoCai = await r.ajuste({ recorrencia_id: 'r-barb', competencia: `${COMP}-02`, status: 'pulado' });
+      eq(naoCai.statusCode, 400, '18b dia em que a conta não cai: 400');
+    }
+
+    // c) ⚠️ Pular a vez que o cron JÁ previu: a previsão pendente sai (a Sora não lança nada).
+    {
+      const { b, r } = montar({ transacoes: [pend()] });
+      const p = await r.ajuste({ recorrencia_id: 'r-barb', competencia: D1, status: 'pulado' });
+      eq(p.body.previsoesRemovidas, 1, '⚠️ 18c a previsão pendente da vez pulada sai');
+      eq(linhas(b, 'r-barb').length, 0, '18c nenhuma linha fica');
+      eq(saldo(b, 'w-inter'), 5217.71, '18c saldo intacto');
+      // A cobrança que veio do banco nunca é apagada.
+      const banco = montar({ transacoes: [pend({ of_tx_id: 'of-1' })] });
+      await banco.r.ajuste({ recorrencia_id: 'r-barb', competencia: D1, status: 'pulado' });
+      eq(linhas(banco.b, 'r-barb').length, 1, '18c linha do banco fica');
+      // Vez já paga não pode ser pulada.
+      const paga = montar({ transacoes: [pend({ pago: true })] });
+      const pp = await paga.r.ajuste({ recorrencia_id: 'r-barb', competencia: D1, status: 'pulado' });
+      eq(pp.statusCode, 409, '18c pular vez paga: 409');
+    }
+
+    // d) Paguei com previsão pendente: vira paga (mesma linha) e debita.
+    {
+      const { b, r } = montar({ transacoes: [pend()] });
+      const q = await r.quitar({ recorrencia_id: 'r-barb', competencia: COMP, data: D1, valor: 40, carteira_nome: 'Inter PJ' });
+      eq(q.body.id, 'tx-p1', '18d reusa a previsão pendente');
+      eq(linhas(b, 'r-barb').length, 1, '18d uma linha só');
+      eq(linhas(b, 'r-barb')[0].pago, true, '18d virou paga');
+      eq(saldo(b, 'w-inter'), 5177.71, '18d debitou R$ 40');
+    }
+
+    // e) Pular o MÊS numa conta de várias vezes: as pendentes saem, a paga fica.
+    {
+      const { b, r } = montar({ transacoes: [pend({ id: 'tx-pago', pago: true }), pend({ id: 'tx-p2', data: D21, created_at: '000002' })] });
+      const p = await r.ajuste({ recorrencia_id: 'r-barb', competencia: COMP, status: 'pulado' });
+      eq(p.statusCode, 200, '18e pular o mês responde 200');
+      eq(p.body.previsoesRemovidas, 1, '18e a pendente do dia 21 sai');
+      eq(linhas(b, 'r-barb').map((x) => x.id).join(), 'tx-pago', '18e a paga fica');
+      const q = await r.quitar({ recorrencia_id: 'r-barb', competencia: COMP, data: D21, valor: 40, carteira_nome: 'Inter PJ' });
+      eq(q.body.jaQuitada, true, '18e com o mês pulado não há vez a pagar');
+    }
+
+    // f) Conta conectada: Paguei grava o pago da VEZ (dia), sem lançamento.
+    {
+      const { b, r } = montar({ rec: { carteira: 'Nubank' }, transacoes: [pend({ carteira_nome: 'Nubank' })] });
+      const q = await r.quitar({ recorrencia_id: 'r-barb', competencia: COMP, data: D1, valor: 40, carteira_nome: 'Nubank' });
+      eq(q.statusCode, 200, '18f conectada responde 200');
+      eq(linhas(b, 'r-barb').length, 0, '18f a previsão sai, nenhum gasto criado');
+      eq(b.tabelas.previsao_ajustes.map((a) => `${a.competencia}:${a.status}`).join(), `${D1}:pago`, '18f ajuste pago no DIA');
+      eq(saldo(b, 'w-of'), 900, '18f saldo do banco intacto');
+      const q2 = await r.quitar({ recorrencia_id: 'r-barb', competencia: COMP, data: D21, valor: 40, carteira_nome: 'Nubank' });
+      eq(q2.body.ocorrencia, D21, '18f o 2º Paguei vai pra do dia 21');
+      const o = await r.ocorrencias({ de: COMP, ate: COMP });
+      eq((o.body.quitacoes || []).some((x) => x.semLancamento), false, '18f o pago de UMA vez não vira quitação do mês');
+      eq((o.body.ajustes || []).filter((x) => x.status === 'pago').length, 2, '18f vem cru nos ajustes (as duas vezes)');
+    }
+
+    // g) Mensal: pular com pendente apaga a previsão; pular mês pago é recusado.
+    {
+      const base = cenario(); base.transacoes = [{ id: 'tx-m', grupo_id: 'g1', tipo: 'Gasto', valor: 1700, carteira_nome: 'Inter PJ', data: HOJE,
+        pago: false, recorrencia_id: 'r-saude', competencia: COMP, of_tx_id: null }];
+      const b = criarBanco(base); const r = carregarRotas(b);
+      const p = await r.ajuste({ recorrencia_id: 'r-saude', competencia: COMP, status: 'pulado' });
+      eq(p.body.previsoesRemovidas, 1, '⚠️ 18g mensal: pular apaga a previsão pendente do mês');
+      eq(linhas(b, 'r-saude').length, 0, '18g nada fica');
+      const dia = await r.ajuste({ recorrencia_id: 'r-saude', competencia: `${COMP}-05`, status: 'pulado' });
+      eq(dia.statusCode, 400, '18g mensal com competência de dia: 400');
+      const base2 = cenario(); base2.transacoes = [{ ...base.transacoes[0], pago: true }];
+      const b2 = criarBanco(base2); const r2 = carregarRotas(b2);
+      const p2 = await r2.ajuste({ recorrencia_id: 'r-saude', competencia: COMP, status: 'pulado' });
+      eq(p2.statusCode, 409, '18g pular mês já pago: 409');
+      eq(b2.tabelas.previsao_ajustes.length, 0, '18g e nada gravado');
+    }
+
+    // h) /ocorrencias traz os ajustes de DIA (antes o filtro 'lte' do mês os cortava).
+    {
+      const { r } = montar({ ajustes: [{ id: 'aj1', grupo_id: 'g1', recorrencia_id: 'r-barb', competencia: D21, status: 'pulado' }] });
+      const o = await r.ocorrencias({ de: COMP, ate: COMP });
+      eq((o.body.ajustes || []).some((a) => a.competencia === D21), true, '⚠️ 18h /ocorrencias devolve o ajuste do dia 21');
+    }
   }
   console.log('  ok');
 

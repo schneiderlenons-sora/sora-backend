@@ -26,6 +26,8 @@ const { hojeSP } = require('./cicloFatura');
 const { moedaBaseDoGrupo, normalizarMoeda } = require('./moeda');
 const { buscarCobrancas } = require('./baixaPrevisao');
 const { nomeConectado } = require('./contaConectada');
+const { variasNoMes } = require('./frequenciaRecorrencia');
+const { estadoDasVezes, resumoDasVezes, ehDia } = require('./vezesDoMes');
 
 // Mesma comparação do `ilike('nome', …)` do PUT (sem curinga): só caixa. Casar
 // por acento aqui e não lá faria a baixa debitar uma conta que o "Ainda não
@@ -218,6 +220,118 @@ async function pagoSemLancamento({ grupoId, rec, competencia, data, valor }) {
 }
 
 /**
+ * Lê o que resolve as VEZES desta conta no mês (ver services/vezesDoMes.js):
+ * as transações dela na competência e os ajustes por DIA daquele mês.
+ */
+async function lerVezes(grupoId, rec, competencia) {
+  const [tx, aj] = await Promise.all([
+    supabase.from('transacoes')
+      .select('id, pago, valor, created_at, tipo, categoria, transferencia, carteira_nome, of_tx_id, pluggy_tx_id, dividida_com')
+      .eq('grupo_id', grupoId).eq('recorrencia_id', rec.id).eq('competencia', competencia),
+    supabase.from('previsao_ajustes').select('competencia, status, novo_valor')
+      .eq('grupo_id', grupoId).eq('recorrencia_id', rec.id).like('competencia', `${competencia}%`),
+  ]);
+  if (tx.error) return { erro: tx.error.message };
+  const transacoes = tx.data || [];
+  const ajustes = aj.error ? [] : (aj.data || []);
+  return { transacoes, ajustes, vezes: estadoDasVezes(rec, competencia, { transacoes, ajustes }) };
+}
+
+/**
+ * "Paguei" numa conta que cai VÁRIAS vezes no mês (semanal, "a cada X dias").
+ *
+ * Quita UMA vez: a pedida em `p.ocorrencia` ('YYYY-MM-DD') ou, sem ela, a mais
+ * antiga em aberto. Idempotente pela VEZ: dois toques mirando a mesma data
+ * resolvem uma vez só (o 2º encontra a vez paga).
+ */
+async function quitarVez(p, ctx) {
+  const { grupoId, userId, rec, competencia } = p;
+  const { wallets, dataFinal, base } = ctx;
+  const lido = await lerVezes(grupoId, rec, competencia);
+  if (lido.erro) return { status: 500, body: { erro: lido.erro } };
+  const proxima = resumoDasVezes(lido.vezes, rec.valor).proxima;
+  let alvoDia = ehDia(p.ocorrencia) ? String(p.ocorrencia) : proxima;
+  let vez = lido.vezes.find((v) => v.data === alvoDia);
+  // ⚠️ PAGAMENTO OCUPA A VEZ MAIS ANTIGA EM ABERTO (é a regra de vezesDoMes).
+  // Pedir uma vez POSTERIOR a outra ainda aberta quita a mais antiga — e a
+  // resposta diz qual (`ocorrencia`). Sem isto a checagem de corrida, que
+  // confere se a vez pedida ficou com a linha nova, apagaria o pagamento.
+  if (vez && proxima && vez.estado !== 'paga' && vez.estado !== 'pulada' && alvoDia > proxima) {
+    alvoDia = proxima;
+    vez = lido.vezes.find((v) => v.data === alvoDia);
+  }
+  if (!alvoDia || !vez) {
+    // Sem vez aberta: tudo pago (ou pulado) neste mês. Idempotente.
+    if (!ehDia(p.ocorrencia)) return { status: 200, body: { ok: true, jaQuitada: true } };
+    return { status: 400, body: { erro: 'ocorrencia_invalida', mensagem: 'Esta conta não cai nesse dia.' } };
+  }
+  if (vez.estado === 'paga') return { status: 200, body: { ok: true, id: vez.transacaoId, jaQuitada: true, ocorrencia: vez.data } };
+
+  // Vez PULADA: desfazer o pulo primeiro (a tela oferece). Pagar direto aqui
+  // cairia na vez mais antiga em aberto, que não é a que a pessoa pediu.
+  if (vez.estado === 'pulada') {
+    return { status: 409, body: { erro: 'vez_pulada', mensagem: 'Essa vez está pulada. Desfaça o pulo antes de marcar como paga.' } };
+  }
+  const valorFinal = Number(p.valor) > 0 ? Number(p.valor) : (vez.valor != null ? vez.valor : Number(rec.valor));
+
+  // ── Conta conectada: só marca ESTA vez (ajuste do dia), sem transação ──────
+  if (p.sem_conta !== true && nomeConectado(wallets, p.carteira_nome || rec.carteira || null)) {
+    const { error } = await supabase.from('previsao_ajustes').upsert({
+      grupo_id: grupoId, recorrencia_id: rec.id, competencia: vez.data,
+      status: 'pago', nova_data: dataFinal, novo_valor: valorFinal,
+    }, { onConflict: 'recorrencia_id,competencia' });
+    if (error) return { status: 500, body: { erro: error.message } };
+    // A previsão pendente que ocupava esta vez nunca debitou: sai.
+    const pend = vez.estado === 'lancada' && lido.transacoes.find((x) => String(x.id) === vez.transacaoId);
+    if (pend && !pend.of_tx_id && !pend.pluggy_tx_id && !pend.dividida_com) {
+      await supabase.from('transacoes').delete().eq('id', pend.id).eq('grupo_id', grupoId).eq('pago', false).is('of_tx_id', null)
+        .then(() => {}, () => {});
+    }
+    return { status: 200, body: { ok: true, semLancamento: true, ocorrencia: vez.data } };
+  }
+
+  const semConta = p.sem_conta === true;
+  const escolhida = !semConta && p.carteira_nome && !mesmoNome(p.carteira_nome, rec.carteira || '') ? p.carteira_nome : null;
+  if (escolhida && !(wallets || []).some((w) => mesmoNome(w.nome, escolhida))) {
+    return { status: 400, body: { erro: 'conta_inexistente', mensagem: 'Essa conta não existe mais. Escolha outra.' } };
+  }
+
+  // ── A vez tem previsão PENDENTE: ela vira paga (trava no `.eq('pago', false)`).
+  if (vez.estado === 'lancada' && vez.transacaoId) {
+    const patch = { pago: true, data: dataFinal, valor: valorFinal };
+    if (semConta) patch.carteira_nome = null;
+    else if (escolhida) patch.carteira_nome = escolhida;
+    const { data: viradas, error } = await supabase.from('transacoes').update(patch)
+      .eq('id', vez.transacaoId).eq('pago', false)
+      .select('id, tipo, valor, categoria, transferencia, carteira_nome');
+    if (error) return { status: 500, body: { erro: error.message } };
+    if (!viradas || !viradas.length) return { status: 200, body: { ok: true, id: vez.transacaoId, jaQuitada: true, ocorrencia: vez.data } };
+    await debitar(wallets, viradas[0], base);
+    return { status: 200, body: { ok: true, id: vez.transacaoId, reaberta: true, ocorrencia: vez.data } };
+  }
+
+  const linha = {
+    grupo_id: grupoId, criado_por: userId, tipo: rec.tipo, valor: valorFinal,
+    categoria: rec.categoria || null, observacao: rec.descricao || 'Conta fixa',
+    carteira_nome: semConta ? null : (p.carteira_nome || rec.carteira || null),
+    data: dataFinal, pago: true, recorrencia_id: rec.id, competencia,
+  };
+  const { data: nova, error } = await supabase.from('transacoes').insert(linha).select('id').single();
+  if (error) return { status: 500, body: { erro: error.message } };
+
+  // ⚠️ CORRIDA DE DOIS TOQUES: se, refeita a conta, a vez pedida não ficou com
+  // ESTA linha (outro toque chegou antes), ela se desfaz sem debitar.
+  const depois = await lerVezes(grupoId, rec, competencia);
+  const minha = !depois.erro && depois.vezes.find((v) => v.data === vez.data);
+  if (minha && minha.transacaoId !== String(nova.id)) {
+    await supabase.from('transacoes').delete().eq('id', nova.id);
+    return { status: 200, body: { ok: true, id: minha.transacaoId, jaQuitada: true, ocorrencia: vez.data } };
+  }
+  await debitar(wallets, linha, base);
+  return { status: 200, body: { ok: true, id: nova.id, ocorrencia: vez.data } };
+}
+
+/**
  * Dá baixa numa ocorrência. Devolve `{ status, body }` pra rota responder.
  * @param {{ grupoId, userId, rec, competencia, data?, valor?, carteira_nome?, transacao_id?, hoje?, conferir? }} p
  *   `conferir`: antes de criar, pergunta se a cobrança já não chegou do banco (409).
@@ -233,6 +347,13 @@ async function quitarOcorrencia(p) {
   const valorFinal = Number(p.valor) > 0 ? Number(p.valor) : Number(rec.valor);
 
   const { data: wallets } = await supabase.from('wallets').select('*').eq('grupo_id', grupoId);
+
+  // ── VÁRIAS VEZES NO MÊS (semanal, "a cada X dias"): quita UMA vez ─────────
+  // ⚠️ A chave por mês daqui pra baixo faria o 1º "Paguei" valer pelo mês
+  // inteiro e o 2º responder "já quitada".
+  if (variasNoMes(rec)) {
+    return quitarVez(p, { wallets, dataFinal, base: await moedaBaseDoGrupo(grupoId) });
+  }
 
   // ── CONTA CONECTADA: só marca o mês (ver `pagoSemLancamento`) ─────────────
   // A conta é a que a pessoa escolheu no "marcar como paga" ou, sem escolha, a
@@ -353,4 +474,4 @@ async function quitarOcorrencia(p) {
   return { status: 200, body: { ok: true, id: nova.id } };
 }
 
-module.exports = { quitarOcorrencia, carteiraQueDebita, mexeNoSaldo, pagamentoDeOutroMes, ADIANTADO_MAX_DIAS, pagoSemLancamento };
+module.exports = { quitarOcorrencia, carteiraQueDebita, mexeNoSaldo, pagamentoDeOutroMes, ADIANTADO_MAX_DIAS, pagoSemLancamento, lerVezes };

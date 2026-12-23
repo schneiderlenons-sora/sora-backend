@@ -364,7 +364,7 @@ function montarResumo(d, { agora = new Date(), versao = '' } = {}) {
  */
 async function lerRecorrenciasAtivas(grupoId, ym) {
   const supabase = require('../db/supabase');
-  const { resolvidasNoMes } = require('./resolvidasNoMes');
+  const { resolvidasNoMes, vezesNoMes } = require('./resolvidasNoMes');
   const cols = 'id, tipo, categoria, valor, dia_vencimento, descricao, carteira, ativa, created_at';
   const c157 = 'frequencia, dia_semana, intervalo_dias, mes_vencimento, repeticoes, data_inicio, data_fim';
   const listar = (sel) => supabase.from('recorrencias').select(sel).eq('grupo_id', grupoId).eq('ativa', true);
@@ -373,9 +373,11 @@ async function lerRecorrenciasAtivas(grupoId, ym) {
   if (error) ({ data, error } = await listar(`${cols}, valor_variavel`));
   if (error) ({ data, error } = await listar(cols));
   if (error) throw new Error(error.message);
-  const resolvidas = await resolvidasNoMes(data || [], ym);
+  const [resolvidas, vezes] = await Promise.all([resolvidasNoMes(data || [], ym), vezesNoMes(data || [], ym)]);
   return (data || []).map((r) => ({
     ...r, resolvida_no_mes: resolvidas.has(r.id), modo_lancamento: r.modo_lancamento || 'lancar',
+    // Semanal / "a cada X dias": as VEZES do mês já pagas, lançadas ou puladas.
+    ...(vezes.has(r.id) ? { vezes_no_mes: vezes.get(r.id) } : {}),
     frequencia: r.frequencia || 'mensal',
   }));
 }

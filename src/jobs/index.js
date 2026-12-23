@@ -14,7 +14,7 @@ const cron = {
     return { start() {}, stop() {}, destroy() {} };
   },
 };
-const { venceHoje, lembreteHoje } = require('../services/frequenciaRecorrencia');
+const { venceHoje, lembreteHoje, variasNoMes, somarDias: somarDiasISO } = require('../services/frequenciaRecorrencia');
 const { CATEGORIA_FATURA } = require('../services/categorizar');
 const { jaLancadoHoje } = require('../services/porCategoria');
 const supabase  = require('../db/supabase');
@@ -459,6 +459,21 @@ cron.schedule('0 * * * *', async () => {
     // (relato de set/2026). Mexeu na regra, mexa lá — não volte a copiar.
     const resolvidasNoMes = await resolvidasDoMes(recorrencias, ymSP);
 
+    // ── CONTA QUE CAI VÁRIAS VEZES NO MÊS (semanal, "a cada X dias") ────────
+    // Fica FORA do `resolvidasNoMes` (chave por mês). Quem decide é o estado
+    // da VEZ (services/vezesDoMes.js): paga adiantado, pulada ou já lançada →
+    // nem lança nem avisa. ⚠️ Tolerante: se a leitura falhar, segue como antes.
+    const { lerVezes } = require('../services/quitacao');
+    const vezResolvida = async (rec, dia) => {
+      try {
+        if (!variasNoMes(rec)) return (await resolvidasDoMes([rec], dia.slice(0, 7))).has(rec.id);
+        const lido = await lerVezes(rec.grupo_id, rec, dia.slice(0, 7));
+        if (lido.erro) return false;
+        const v = lido.vezes.find((x) => x.data === dia);
+        return !!v && v.estado !== 'aberta';
+      } catch { return false; }
+    };
+
     // ── CONTA CONECTADA AO OPEN FINANCE (pedido do dono, 23/12/2026) ─────────
     // O banco traz a cobrança: a conta fixa nela é SÓ LEMBRETE, qualquer que
     // seja o modo gravado (services/contaConectada.modoEfetivo). Uma leitura só,
@@ -495,6 +510,7 @@ cron.schedule('0 * * * *', async () => {
     for (const rec of recorrencias || []) {
       // Já paga/recebida antes do vencimento, ou pulada: nem lança nem avisa.
       if (resolvidasNoMes.has(rec.id)) continue;
+      if (variasNoMes(rec) && await vezResolvida(rec, sp.dataStr)) continue;
 
       // ── MODO DE LANÇAMENTO (migration 112) ────────────────────────────────
       // Escolha do usuário, por conta fixa. Sem a migration, `modo_lancamento`
@@ -527,7 +543,10 @@ cron.schedule('0 * * * *', async () => {
       // o valor real. Dedup por MÊS na recorrência (ultimo_previsto_ym) — imune ao
       // "confirmar" que remove o [Previsto].
       if (rec.valor_variavel) {
-        if (rec.ultimo_previsto_ym === ymSP) continue; // já previsto este mês
+        // Várias vezes no mês: a marca é o DIA (a coluna é texto), senão só a
+        // 1ª vez do mês ganharia previsão.
+        const marcaPrev = variasNoMes(rec) ? sp.dataStr : ymSP;
+        if (rec.ultimo_previsto_ym === marcaPrev) continue; // já previsto
         // Fallback pré-migration (coluna ausente): dedup pela observação do mês.
         if (rec.ultimo_previsto_ym === undefined) {
           const inicioMes = new Date(ySP, mSP - 1, 1).toISOString();
@@ -551,7 +570,7 @@ cron.schedule('0 * * * *', async () => {
           carteira_nome: contaPrev || rec.carteira || 'Dinheiro',
           pago: false, data: new Date().toISOString(),
         }, rec.id);
-        try { await supabase.from('recorrencias').update({ ultimo_previsto_ym: ymSP }).eq('id', rec.id); } catch {}
+        try { await supabase.from('recorrencias').update({ ultimo_previsto_ym: marcaPrev }).eq('id', rec.id); } catch {}
         const phoneP = await phoneDoUser(rec.criado_por, rec.grupo_id);
         if (phoneP && querLembrete && await avisosLigados(rec.criado_por)) {
           bucket(phoneP).confirmar.push({ descricao: rec.descricao, valor: rec.valor, tipo: rec.tipo, grupo_id: rec.grupo_id });
@@ -648,6 +667,8 @@ cron.schedule('0 * * * *', async () => {
     // então uma coluna só resolve — e o cron roda 3× na janela da manhã.
     for (const rec of avisosAntecipados) {
       if (rec.ultimo_lembrete_dia === sp.dataStr) continue;
+      // A vez avisada já foi paga adiantado ou pulada: não há o que avisar.
+      if (await vezResolvida(rec, somarDiasISO(sp.dataStr, Number(rec.lembrete_dias) || 0))) continue;
       const phoneA = await phoneDoUser(rec.criado_por, rec.grupo_id);
       if (!phoneA || !(await avisosLigados(rec.criado_por))) continue;
       bucket(phoneA).antecipados.push({

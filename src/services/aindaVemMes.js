@@ -136,8 +136,13 @@ function previstosRestantesDoMes({ recorrencias, dividas, faturas, agora } = {})
     .map((r) => {
       const item = itemPrevistoDe(r);
       const naoMensal = !!r.frequencia && r.frequencia !== 'mensal';
+      // Semanal / "a cada X dias": as vezes já pagas, lançadas ou puladas
+      // (`vezes_no_mes`, resolvidasNoMes.vezesNoMes) não vêm mais.
+      const hojeStr = hojeISO(ag);
+      const resolvidasAdiante = (r.vezes_no_mes || [])
+        .filter((v) => v.estado !== 'aberta' && v.data >= hojeStr && v.data.slice(0, 7) === hojeStr.slice(0, 7)).length;
       const vezes = naoMensal
-        ? vezesQueAindaVem(item, ag)
+        ? Math.max(0, vezesQueAindaVem(item, ag) - resolvidasAdiante)
         : ((r.modo_lancamento || 'lancar') === 'nao_lancar'
           ? (aindaVemNoMes(item, ag) ? 1 : 0)
           : (Number(r.dia_vencimento) > diaHoje ? 1 : 0));

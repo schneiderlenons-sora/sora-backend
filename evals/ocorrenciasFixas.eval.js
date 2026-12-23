@@ -73,12 +73,23 @@ const so = (lista, campos) => lista.map((o) => campos.map((c) => o[c]));
   r = ocorrenciasDeFixas({ recorrencias: [internet], ajustes: [{ recorrencia_id: 'r1', competencia: '2026-10', status: 'valor', novo_valor: 99.9 }] }, J);
   eq(so(r, ['valor', 'valorAjustado', 'estado']), [[120, 99.9, 'aberta']], '§1 valor ajustado vem à parte, e a conta segue aberta');
 
-  // Semanal: todas as semanas, e a baixa mensal NÃO marca nenhuma.
+  // Semanal: cada VEZ tem estado próprio (23/12/2026, services/vezesDoMes.js).
+  // Um pagamento do mês ocupa a 1ª vez em aberto; o resto segue aberto.
   const academia = { id: 'r3', tipo: 'Gasto', descricao: 'Personal', valor: 80, frequencia: 'semanal', dia_semana: 1 }; // segunda
+  r = ocorrenciasDeFixas({ recorrencias: [academia], vinculadas: [{ recorrencia_id: 'r3', competencia: '2026-10' }] }, J);
+  eq(so(r, ['data', 'estado']), [['2026-10-05', 'paga'], ['2026-10-12', 'aberta'], ['2026-10-19', 'aberta'], ['2026-10-26', 'aberta']],
+    '§1 semanal: as 4 segundas de outubro; o pagamento do mês ocupa só a 1ª');
+  // "Pular este mês": as vezes sem pagamento somem; a paga fica.
   r = ocorrenciasDeFixas({ recorrencias: [academia], vinculadas: [{ recorrencia_id: 'r3', competencia: '2026-10' }],
     ajustes: [{ recorrencia_id: 'r3', competencia: '2026-10', status: 'pulado' }] }, J);
-  eq(so(r, ['data', 'estado']), [['2026-10-05', 'aberta'], ['2026-10-12', 'aberta'], ['2026-10-19', 'aberta'], ['2026-10-26', 'aberta']],
-    '§1 ⚠️ semanal: as 4 segundas de outubro, e baixa/pulo mensal não as marca (a chave é mensal)');
+  eq(so(r, ['data', 'estado']), [['2026-10-05', 'paga']], '§1 semanal com o mês pulado: só a vez paga continua');
+  // Pular UMA vez (competência de dia) e o valor ajustado de uma vez.
+  r = ocorrenciasDeFixas({ recorrencias: [academia], ajustes: [
+    { recorrencia_id: 'r3', competencia: '2026-10-12', status: 'pulado' },
+    { recorrencia_id: 'r3', competencia: '2026-10-19', status: 'valor', novo_valor: 95 },
+  ] }, J);
+  eq(so(r, ['data', 'estado', 'valorAjustado']), [['2026-10-05', 'aberta', null], ['2026-10-19', 'aberta', 95], ['2026-10-26', 'aberta', null]],
+    '§1 semanal: a vez pulada some, a de valor ajustado vem com ele');
 
   // Anual: só no mês dela.
   const ipva = { id: 'r4', tipo: 'Gasto', descricao: 'IPVA', valor: 900, frequencia: 'anual', mes_vencimento: 1, dia_vencimento: 15 };
@@ -127,7 +138,15 @@ function fixasAntigo(dados, janela) {
     for (const d of dias) {
       if (!venceHoje(r, d)) continue;
       const comp = d.slice(0, 7);
-      if (!semanal) {
+      if (semanal) {
+        // Escrito à parte da regra de produção: as k primeiras vezes do mês
+        // estão pagas (k = pagamentos do mês); "pular o mês" leva as demais.
+        const doMes = [];
+        for (let x = `${comp}-01`; x.slice(0, 7) === comp; x = A.somarDias(x, 1)) if (venceHoje(r, x)) doMes.push(x);
+        const k = (dados.vinculadas || []).filter((v) => v.recorrencia_id === r.id && v.competencia === comp).length;
+        if (doMes.indexOf(d) < k) continue;
+        if (ajuste.get(`${r.id}|${comp}`)?.status === 'pulado') continue;
+      } else {
         if (vinc.has(`${r.id}|${comp}`)) continue;
         const aj = ajuste.get(`${r.id}|${comp}`);
         if (aj?.status === 'pulado') continue;

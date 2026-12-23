@@ -36,7 +36,22 @@ const DIA         = /^\d{4}-\d{2}-\d{2}$/;
 // ⚠️ As funcoes que tocam o banco moram em `services/baixaPrevisao.js` — as
 // MESMAS que o sync do Open Finance usa pra baixa automatica. Duas copias
 // fariam a tela sugerir uma coisa e o sync quitar outra.
-const { quitarOcorrencia } = require('../services/quitacao');
+const { quitarOcorrencia, lerVezes } = require('../services/quitacao');
+const { variasNoMes, venceHoje } = require('../services/frequenciaRecorrencia');
+
+/**
+ * Previsões PENDENTES (o cron criou, nunca debitaram) que saem quando a
+ * ocorrência é pulada — "pular" promete que a Sora não lança nada.
+ * ⚠️ Nunca a cobrança que veio do banco, nem a dividida.
+ */
+async function apagarPendentes(grupoId, ids) {
+  for (const id of ids) {
+    await supabase.from('transacoes').delete()
+      .eq('id', id).eq('grupo_id', grupoId).eq('pago', false).is('of_tx_id', null).is('pluggy_tx_id', null)
+      .then(() => {}, () => {});
+  }
+}
+const pendenteApagavel = (t) => t && t.pago === false && !t.of_tx_id && !t.pluggy_tx_id && !t.dividida_com;
 
 /**
  * GET /api/previstos/ocorrencias/:phone?de=YYYY-MM&ate=YYYY-MM
@@ -70,7 +85,9 @@ router.get('/ocorrencias/:phone', auth, async (req, res) => {
       // (extrato-futuro.ts: "ja foi paga (vinculo)"). Filtrando, a previsao
       // voltaria a ser projetada sobre a transacao pendente e o saldo contaria
       // a conta DUAS vezes. Quem decide e cada tela.
-      .select('id, recorrencia_id, competencia, data, valor, pago')
+      // `created_at`: a ordem em que os pagamentos ocupam as vezes de uma conta
+      // que cai várias vezes no mês (services/vezesDoMes.js).
+      .select('id, recorrencia_id, competencia, data, valor, pago, created_at')
       .eq('grupo_id', grupoId)
       .not('recorrencia_id', 'is', null);
     if (de)  q = q.gte('competencia', de);
@@ -80,7 +97,9 @@ router.get('/ocorrencias/:phone', auth, async (req, res) => {
       .select('recorrencia_id, competencia, status, nova_data, novo_valor')
       .eq('grupo_id', grupoId);
     if (de)  a = a.gte('competencia', de);
-    if (ate) a = a.lte('competencia', ate);
+    // ⚠️ '-99': o ajuste de UMA vez (semanal, "a cada X dias") tem competência
+    // 'YYYY-MM-DD', e '2026-12-06' > '2026-12' na comparação de texto.
+    if (ate) a = a.lte('competencia', `${ate}-99`);
 
     // ⚠️ Em paralelo, e CADA UMA com o seu catch: uma rejeição derruba a outra
     // no Promise.all, e a de ajustes pode falhar de propósito enquanto a
@@ -92,20 +111,25 @@ router.get('/ocorrencias/:phone', auth, async (req, res) => {
 
     const quitacoes = (tx.data || []).map((t) => ({
       recorrenciaId: t.recorrencia_id, competencia: t.competencia,
-      transacaoId: t.id, data: t.data, valor: t.valor, pago: t.pago,
+      transacaoId: t.id, data: t.data, valor: t.valor, pago: t.pago, criadoEm: t.created_at,
     }));
     // ⚠️ "PAGO SEM LANÇAMENTO" (241, conta conectada): pra tela é uma QUITAÇÃO
     // paga, sem transação (`transacaoId: null`, `semLancamento: true`). Assim
     // toda tela que já sabe ler "pago" acerta sem regra nova, e o "Ainda não
     // paguei" sabe que desfazer é apagar o ajuste (DELETE /ajuste).
+    //
+    // ⚠️ O ajuste de UMA VEZ (competência 'YYYY-MM-DD', semanal / "a cada X
+    // dias") vai CRU em `ajustes`, inclusive o 'pago': quem lê vezes é
+    // lib/vezes-do-mes.ts, e as telas por mês nunca casam um dia com 'YYYY-MM'.
+    const ehDiaAj = (x) => DIA.test(String(x.competencia || ''));
     for (const x of aj.data || []) {
-      if (x.status !== 'pago') continue;
+      if (x.status !== 'pago' || ehDiaAj(x)) continue;
       quitacoes.push({
         recorrenciaId: x.recorrencia_id, competencia: x.competencia,
         transacaoId: null, data: x.nova_data, valor: x.novo_valor, pago: true, semLancamento: true,
       });
     }
-    const ajustes = (aj.data || []).filter((x) => x.status !== 'pago').map((x) => ({
+    const ajustes = (aj.data || []).filter((x) => x.status !== 'pago' || ehDiaAj(x)).map((x) => ({
       recorrenciaId: x.recorrencia_id, competencia: x.competencia,
       status: x.status, novaData: x.nova_data, novoValor: x.novo_valor,
     }));
@@ -136,7 +160,10 @@ router.post('/quitar', auth, exigirPermissao('admin', 'escrita'), async (req, re
     const { grupoId, userId } = await contexto(req);
     if (!grupoId) return res.status(400).json({ erro: 'sem grupo ativo' });
 
-    const { recorrencia_id, competencia, data, valor, carteira_nome, transacao_id, sem_conta, conferir } = req.body || {};
+    const { recorrencia_id, competencia, data, valor, carteira_nome, transacao_id, sem_conta, conferir, ocorrencia } = req.body || {};
+    if (ocorrencia && (!DIA.test(ocorrencia) || ocorrencia.slice(0, 7) !== competencia)) {
+      return res.status(400).json({ erro: 'ocorrencia invalida (YYYY-MM-DD do mesmo mes)' });
+    }
     if (!recorrencia_id || !COMPETENCIA.test(competencia || '')) {
       return res.status(400).json({ erro: 'recorrencia_id e competencia (YYYY-MM) sao obrigatorios' });
     }
@@ -150,7 +177,7 @@ router.post('/quitar', auth, exigirPermissao('admin', 'escrita'), async (req, re
     // tudo em services/quitacao.js (travado em eval:quitacao).
     // `sem_conta`: registra o pagamento sem descontar de conta nenhuma (quem
     // não tem Open Finance e pagou por fora). Ver services/quitacao.js.
-    const r = await quitarOcorrencia({ grupoId, userId, rec, competencia, data, valor, carteira_nome, transacao_id, sem_conta: sem_conta === true, conferir: conferir === true });
+    const r = await quitarOcorrencia({ grupoId, userId, rec, competencia, data, valor, carteira_nome, transacao_id, sem_conta: sem_conta === true, conferir: conferir === true, ocorrencia });
     res.status(r.status).json(r.body);
   } catch (err) { res.status(500).json({ erro: err.message }); }
 });
@@ -168,7 +195,9 @@ router.post('/ajuste', auth, exigirPermissao('admin', 'escrita'), async (req, re
     if (!grupoId) return res.status(400).json({ erro: 'sem grupo ativo' });
 
     const { recorrencia_id, competencia, status, nova_data, novo_valor } = req.body || {};
-    if (!recorrencia_id || !COMPETENCIA.test(competencia || '')) {
+    // Competência 'YYYY-MM' (o mês) ou 'YYYY-MM-DD' (UMA vez de conta semanal /
+    // "a cada X dias" — só pular ou mudar o valor; conferido mais abaixo).
+    if (!recorrencia_id || !(COMPETENCIA.test(competencia || '') || DIA.test(competencia || ''))) {
       return res.status(400).json({ erro: 'recorrencia_id e competencia (YYYY-MM) sao obrigatorios' });
     }
     // 'valor' = so muda QUANTO esta previsao custa neste mes; ela continua
@@ -185,8 +214,42 @@ router.post('/ajuste', auth, exigirPermissao('admin', 'escrita'), async (req, re
     }
 
     const { data: rec } = await supabase.from('recorrencias')
-      .select('id').eq('id', recorrencia_id).eq('grupo_id', grupoId).single();
+      .select('*').eq('id', recorrencia_id).eq('grupo_id', grupoId).single();
     if (!rec) return res.status(404).json({ erro: 'conta fixa nao encontrada' });
+
+    // ── UMA VEZ (competência de DIA) ────────────────────────────────────────
+    const porDia = DIA.test(competencia);
+    const mes = competencia.slice(0, 7);
+    if (porDia) {
+      if (!variasNoMes(rec)) return res.status(400).json({ erro: 'Esta conta é por mês: use a competência YYYY-MM.' });
+      if (status === 'movido') return res.status(400).json({ erro: 'Adiar uma vez só ainda não existe nesta conta.' });
+      if (!venceHoje(rec, competencia)) return res.status(400).json({ erro: 'Esta conta não cai nesse dia.' });
+    }
+    // Pular: o que já está pago não pode virar "não vai acontecer", e a
+    // previsão pendente que o cron já criou sai (a Sora não lança nada).
+    let pendentesQueSaem = [];
+    if (status === 'pulado') {
+      if (variasNoMes(rec)) {
+        const lido = await lerVezes(grupoId, rec, mes);
+        if (lido.erro) return res.status(500).json({ erro: lido.erro });
+        const alvo = porDia ? lido.vezes.filter((v) => v.data === competencia) : lido.vezes;
+        if (porDia && alvo.some((v) => v.estado === 'paga')) {
+          return res.status(409).json({ erro: 'ja_paga', mensagem: 'Essa vez já está paga. Desfaça o pagamento antes de pular.' });
+        }
+        const ids = new Set(alvo.filter((v) => v.estado === 'lancada').map((v) => v.transacaoId));
+        pendentesQueSaem = lido.transacoes.filter((x) => ids.has(String(x.id)) && pendenteApagavel(x)).map((x) => x.id);
+      } else {
+        const { data: doMes } = await supabase.from('transacoes')
+          .select('id, pago, of_tx_id, pluggy_tx_id, dividida_com')
+          .eq('grupo_id', grupoId).eq('recorrencia_id', rec.id).eq('competencia', mes);
+        const { data: ajPago } = await supabase.from('previsao_ajustes').select('id')
+          .eq('grupo_id', grupoId).eq('recorrencia_id', rec.id).eq('competencia', mes).eq('status', 'pago').limit(1);
+        if ((doMes || []).some((x) => x.pago) || (ajPago || []).length) {
+          return res.status(409).json({ erro: 'ja_paga', mensagem: 'Esta conta já está paga neste mês. Desfaça o pagamento antes de pular.' });
+        }
+        pendentesQueSaem = (doMes || []).filter(pendenteApagavel).map((x) => x.id);
+      }
+    }
 
     const { error } = await supabase.from('previsao_ajustes').upsert({
       grupo_id: grupoId,
@@ -207,8 +270,10 @@ router.post('/ajuste', auth, exigirPermissao('admin', 'escrita'), async (req, re
           : error.message,
       });
     }
+    // Só depois de o pulo estar gravado: se a gravação falhasse, nada sumia.
+    if (pendentesQueSaem.length) await apagarPendentes(grupoId, pendentesQueSaem);
 
-    res.json({ ok: true });
+    res.json({ ok: true, ...(pendentesQueSaem.length ? { previsoesRemovidas: pendentesQueSaem.length } : {}) });
   } catch (err) { res.status(500).json({ erro: err.message }); }
 });
 
@@ -219,7 +284,7 @@ router.delete('/ajuste', auth, exigirPermissao('admin', 'escrita'), async (req, 
   try {
     const { grupoId } = await contexto(req);
     const { recorrencia_id, competencia } = req.body || {};
-    if (!grupoId || !recorrencia_id || !COMPETENCIA.test(competencia || '')) {
+    if (!grupoId || !recorrencia_id || !(COMPETENCIA.test(competencia || '') || DIA.test(competencia || ''))) {
       return res.status(400).json({ erro: 'parametros invalidos' });
     }
     await supabase.from('previsao_ajustes').delete()

@@ -54,4 +54,40 @@ async function resolvidasNoMes(recorrencias, ym) {
   return resolvidas;
 }
 
-module.exports = { resolvidasNoMes };
+/**
+ * O par do `resolvidasNoMes` pras contas que caem VÁRIAS vezes no mês
+ * (semanal, "a cada X dias"): recId → as vezes do mês com o estado de cada
+ * uma (services/vezesDoMes.js). Tolerante: se a leitura falhar, volta vazio
+ * (nada sai da conta, como antes).
+ */
+async function vezesNoMes(recorrencias, ym) {
+  const out = new Map();
+  try {
+    const { variasNoMes } = require('./frequenciaRecorrencia');
+    const { estadoDasVezes } = require('./vezesDoMes');
+    const varias = (recorrencias || []).filter((r) => r && r.id && variasNoMes(r));
+    if (!varias.length || !ym) return out;
+    const ids = varias.map((r) => r.id);
+    const [tx, aj] = await Promise.all([
+      supabase.from('transacoes').select('id, recorrencia_id, pago, valor, created_at')
+        .in('recorrencia_id', ids).eq('competencia', ym)
+        .then((r) => r, () => ({ data: [] })),
+      supabase.from('previsao_ajustes').select('recorrencia_id, competencia, status, novo_valor')
+        .in('recorrencia_id', ids).like('competencia', `${ym}%`)
+        .then((r) => r, () => ({ data: [] })),
+    ]);
+    if (tx.error || aj.error) return out;
+    for (const r of varias) {
+      const vezes = estadoDasVezes(r, ym, {
+        transacoes: (tx.data || []).filter((t) => t.recorrencia_id === r.id),
+        ajustes: (aj.data || []).filter((a) => a.recorrencia_id === r.id),
+      });
+      out.set(r.id, vezes);
+    }
+  } catch {
+    out.clear();
+  }
+  return out;
+}
+
+module.exports = { resolvidasNoMes, vezesNoMes };

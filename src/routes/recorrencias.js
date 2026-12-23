@@ -3,7 +3,7 @@ const router   = express.Router();
 const supabase = require('../db/supabase');
 const auth     = require('../middlewares/auth');
 const { exigirPermissao } = require('../middlewares/permissao');
-const { resolvidasNoMes } = require('../services/resolvidasNoMes');
+const { resolvidasNoMes, vezesNoMes } = require('../services/resolvidasNoMes');
 
 const norm = p => p?.replace(/\D/g, '');
 
@@ -90,12 +90,15 @@ router.get('/:phone', auth, async (req, res) => {
     // set/2026 (conta paga ANTES do vencimento seguia no card "Ainda vence
     // este mês", embora a transação já estivesse amarrada à recorrência).
     const ymSP = new Date().toLocaleDateString('en-CA', { timeZone: 'America/Sao_Paulo' }).slice(0, 7);
-    const resolvidas = await resolvidasNoMes(data || [], ymSP);
+    const [resolvidas, vezes] = await Promise.all([resolvidasNoMes(data || [], ymSP), vezesNoMes(data || [], ymSP)]);
     // Sem a 112 o painel ainda precisa dos campos pra desenhar os controles —
     // devolve o padrão de sempre em vez de `undefined` (que viraria toggle vazio).
     res.json((data || []).map((r) => ({
       ...r,
       resolvida_no_mes: resolvidas.has(r.id),
+      // Semanal / "a cada X dias": cada VEZ do mês com o seu estado (aberta,
+      // paga, lancada, pulada) — o "R$ 40 de 80 pagos" e o que ainda vem.
+      ...(vezes.has(r.id) ? { vezes_no_mes: vezes.get(r.id).map((v) => ({ data: v.data, estado: v.estado, valor: v.valor })) } : {}),
       modo_lancamento: r.modo_lancamento || 'lancar',
       lembrete: r.lembrete === undefined || r.lembrete === null ? true : r.lembrete,
       // Migration 157. ⚠️ Os defaults DESCREVEM o comportamento de sempre —

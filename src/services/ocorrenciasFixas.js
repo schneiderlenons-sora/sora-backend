@@ -29,6 +29,7 @@
 // =============================================================================
 
 const { venceHoje, variasNoMes } = require('./frequenciaRecorrencia');
+const { estadoDasVezes } = require('./vezesDoMes');
 
 const DIA_MS = 864e5;
 
@@ -69,16 +70,48 @@ function ocorrenciasDeFixas(dados, janela, opcoes = {}) {
   const recs = dados.recorrencias || [];
   const dias = diasEntre(de, ate, maxDias);
 
+  // Semanal e "a cada X dias": cada VEZ tem estado próprio (services/vezesDoMes.js).
+  // Os vínculos ocupam as vezes do mês inteiro — por isso a conta é por mês,
+  // mesmo quando a janela pega só um pedaço dele.
+  const vincPorRecMes = new Map();
+  for (const v of dados.vinculadas || []) {
+    const k = chave(v.recorrencia_id, v.competencia);
+    if (!vincPorRecMes.has(k)) vincPorRecMes.set(k, []);
+    vincPorRecMes.get(k).push(v);
+  }
+  const ajustesPorRec = new Map();
+  for (const a of dados.ajustes || []) {
+    if (!ajustesPorRec.has(a.recorrencia_id)) ajustesPorRec.set(a.recorrencia_id, []);
+    ajustesPorRec.get(a.recorrencia_id).push(a);
+  }
+  const cacheVezes = new Map();
+  const vezDe = (r, d) => {
+    const comp = d.slice(0, 7);
+    const k = chave(r.id, comp);
+    if (!cacheVezes.has(k)) {
+      cacheVezes.set(k, new Map(estadoDasVezes(r, comp, {
+        transacoes: vincPorRecMes.get(k) || [], ajustes: ajustesPorRec.get(r.id) || [],
+      }).map((v) => [v.data, v])));
+    }
+    return cacheVezes.get(k).get(d);
+  };
+
   // 1. As ocorrências do calendário.
   for (const r of recs) {
-    // Semanal e "a cada X dias" caem várias vezes no mês: a chave mensal não vale.
     const semanal = variasNoMes(r);
     for (const d of dias) {
       if (!venceHoje(r, d)) continue;
       const comp = d.slice(0, 7);
       let estado = 'aberta';
       let valorAjustado = null;
-      if (!semanal) {
+      if (semanal) {
+        const v = vezDe(r, d);
+        if (v?.estado === 'pulada') continue;
+        // Com transação (paga ou pendente) a vez não é projetada de novo: a
+        // pendente já entra pelos pendentes de quem chama, como na mensal.
+        if (v?.estado === 'paga' || v?.estado === 'lancada') estado = 'paga';
+        else if (v?.valor != null && v.valor > 0) valorAjustado = v.valor;
+      } else {
         const aj = ajuste.get(chave(r.id, comp));
         if (aj?.status === 'pulado') continue;
         if (aj?.status === 'movido') continue;   // sai na data nova (passo 2)
