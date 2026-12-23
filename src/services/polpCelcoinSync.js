@@ -45,6 +45,7 @@ const { faturaConferidaPeloLimite, usadosDoLimite } = require('./marcaDoBanco');
 const { salvarFaturas, faturasDoCartao, competenciaDoSimulado } = require('./faturasBanco');
 const { planejarDedupReprocesso } = require('./dedupReprocesso');
 const { nomeDaContaOf, conexaoEmpresarial } = require('./nomeContaOf');
+const titularConta = require('./titularConta');
 const { espelharDoConsentimento } = require('./espelhoContaEmpresa');
 const { filtrarPorCorte } = require('./importarDesde');
 
@@ -1443,7 +1444,12 @@ function descricaoTx(tx) {
   return partes.join(' · ').slice(0, 200) || 'Transação';
 }
 
-function normalizeTxConta(tx) {
+/**
+ * @param ctx.titularHash  hash do CPF do titular (services/titularConta.js).
+ *   Com ele, "entre contas próprias" de OUTRO documento vira Pix comum. Sem
+ *   ele (ou em conexão de empresa), a regra antiga: confia no banco.
+ */
+function normalizeTxConta(tx, ctx = {}) {
   if (!efetivada(tx)) return null;
 
   const valor = money(tx.transaction_amount);
@@ -1452,7 +1458,11 @@ function normalizeTxConta(tx) {
   const descricao = descricaoTx(tx);
 
   // Transferência entre contas próprias / aporte não é consumo.
-  const ref = tx.category_ref || '';
+  // ⚠️ O banco chama de "entre contas próprias" Pix de OUTRAS pessoas (caso do
+  // dono, Mercado Pago, 22/12/2026): com o titular conhecido, documento
+  // diferente → categoria de Pix comum por app (receita/gasto de verdade).
+  const deTerceiro = titularConta.ehDeTerceiro(tx, ctx && ctx.titularHash);
+  const ref = deTerceiro ? titularConta.refSemEngano(tx) : (tx.category_ref || '');
 
   // ⚠️ O `category_ref` NÃO pode ser a única prova de pagamento de fatura: o
   // Mercado Pago manda "Pagamento Cartão de crédito" SEM
@@ -3312,6 +3322,11 @@ async function sincronizarConsentimento(consentId, { dias = 90 } = {}) {
   // Data de corte (migration 202). Sem a coluna, `select('*')` não a traz e o
   // sync grava tudo, como sempre.
   const desdeCorte = conexao.importar_desde || null;
+  // Titular da conexão (migration 239): hash do CPF digitado ao conectar ou
+  // aprendido nos lançamentos. Sem a coluna, `select('*')` não a traz e a
+  // conta aprende de novo a cada sync. Empresa fica de fora (ver titularConta).
+  const titular = { hash: empresarial ? null : (conexao.titular_doc_hash || null) };
+  let nomeDoUsuario;
   const hoje = hojeSP();
   const fromDate = new Date(Date.now() - dias * 864e5).toISOString().slice(0, 10);
   const relatorio = { contas: [], caixinhas: [], cartoes: [], dividas: [], investimentos: [], avisos: [] };
@@ -3401,7 +3416,21 @@ async function sincronizarConsentimento(consentId, { dias = 90 } = {}) {
         const moedaConta = moedaDaConta(n);
         const cambio = moedaConta === base ? null
           : { moedaConta, base, tabela: await taxasParaBase([moedaConta], base) };
-        const normalizadasConta = txs.map(normalizeTxConta);
+        if (!empresarial && !titular.hash) {
+          if (nomeDoUsuario === undefined) {
+            const { data: u } = await supabase.from('users').select('nome').eq('id', userId).maybeSingle();
+            nomeDoUsuario = (u && u.nome) || '';
+          }
+          const doc = titularConta.aprenderTitular(txs, nomeDoUsuario);
+          if (doc) {
+            titular.hash = titularConta.hashDoc(doc);
+            // Tolerante à 239 pendente: sem a coluna, só não fica guardado.
+            const { error: eTit } = await supabase.from('of_conexoes')
+              .update({ titular_doc_hash: titular.hash }).eq('id', conexao.id);
+            if (eTit && !/titular_doc_hash/.test(eTit.message || '')) console.warn('[of] titular:', eTit.message);
+          }
+        }
+        const normalizadasConta = txs.map((t) => normalizeTxConta(t, { titularHash: titular.hash }));
         const novas = await inserirTransacoes(grupoId, userId, walletNome, normalizadasConta, cambio, { desde: desdeCorte });
         novasTx += novas;
         // Limpa cópias velhas de reprocesso do agregador também na conta.

@@ -477,6 +477,19 @@ router.post('/conectar', auth, exigirAcesso, exigirConfigurado, exigirPermissao(
         if (!errUp) { gravou = true; break; }
         console.warn('[of/conectar] gravação da conexão:', errUp.message);
       }
+      // ⚠️ TITULAR (migration 239): o CPF digitado vira só um HASH, pra o sync
+      // saber que "entre contas próprias" de OUTRO documento é Pix comum
+      // (services/titularConta.js). A Celcoin não devolve o CPF depois — é
+      // agora ou nunca. Conexão de empresa fica de fora (o CPF é do operador).
+      // Update à parte e tolerante: sem a 239, conectar segue igual.
+      if (gravou && cpf && !informouCnpj(cnpj)) {
+        const h = require('../services/titularConta').hashDoc(cpf);
+        if (h) {
+          const { error: eTit } = await supabase.from('of_conexoes').update({ titular_doc_hash: h })
+            .eq('provider', p.provider).eq('external_id', String(id));
+          if (eTit && !/titular_doc_hash/.test(eTit.message || '')) console.warn('[of/conectar] titular:', eTit.message);
+        }
+      }
       if (substitui && gravou) {
         console.log(`🔁 [${p.provider}] consent ${substitui} SUBSTITUÍDO por ${id} (${rotulo}) — mesma vaga`);
         // Um link antigo ainda aberto não pode virar autorização sem dono.

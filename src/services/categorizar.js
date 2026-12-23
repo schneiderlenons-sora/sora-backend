@@ -88,12 +88,16 @@ const REGRAS = [
   // A taxonomia v3 tem subcategorias próprias (PIX, Boleto, Transferência
   // recebida) — antes tudo caía no genérico "Transferências" e o usuário perdia
   // a quebra. Específicas primeiro; "Transferências" fica só pro que sobra.
+  // Mercado Pago: 'Liberação de dinheiro' é o dinheiro de uma VENDA ficando
+  // disponível — receita de quem vende, não transferência (relato do dono,
+  // 22/12/2026). Antes do 'PIX' ('… Venda com Pix') e de 'Transferências' ('mercado pago').
+  { cat: 'Venda de produtos', kws: ['liberacao de dinheiro'] },
   { cat: 'PIX',            kws: ['pix enviado', 'pix recebido', 'pix qr', 'qr pix', 'pagamento pix', 'recebimento pix', 'pix ', '=pix'] },
   { cat: 'Transferência recebida', kws: ['deposito de dinheiro', 'deposito em conta', 'deposito recebido', 'deposito bancario',
       'dinheiro recebido', 'transferencia recebida', 'ted recebida', 'doc recebido', '=deposito'] },
   { cat: 'Boleto',         kws: ['boleto'] },
   { cat: 'Transferências', kws: ['mercado pago', 'mercadopago', 'ted ', 'doc ', 'transferencia', 'transferencias', 'transf ',
-      'venda cancelada', 'liberacao de dinheiro', 'estorno', 'devolucao', 'reembolso', 'chargeback'] },
+      'venda cancelada', 'estorno', 'devolucao', 'reembolso', 'chargeback'] },
 
   // ── Delivery (marcas) — ANTES de comida genérica. "Zé Delivery" ≠ "delivery". ──
   { cat: 'iFood',          kws: ['ifood', 'i food'] },
