@@ -39,7 +39,8 @@ const ymd = (d) => String(d || '').slice(0, 10);
 /** Vencimento da ocorrência (dia 31 em fevereiro = último dia). Null na semanal. */
 function vencimentoDa(rec, competencia) {
   if (!rec || !/^\d{4}-\d{2}$/.test(String(competencia || ''))) return null;
-  if (rec.frequencia === 'semanal') return null;        // a baixa é por mês; semanal não tem
+  // A baixa é por mês: semanal e "a cada X dias" (242) caem várias vezes nele.
+  if (rec.frequencia === 'semanal' || rec.frequencia === 'dias') return null;
   const dia = Number(rec.dia_vencimento);
   if (!(dia >= 1 && dia <= 31)) return null;
   const [a, m] = competencia.split('-').map(Number);

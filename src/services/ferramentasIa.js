@@ -299,6 +299,7 @@ const FERRAMENTAS = [
           descricao: x.descricao || x.categoria, tipo: x.tipo === 'Recebimento' ? 'receita' : 'despesa',
           categoria: x.categoria || null, valor: r2(x.valor), valor_varia: !!x.valor_variavel,
           dia: x.dia_vencimento ?? null, frequencia: x.frequencia || 'mensal',
+          ...(x.frequencia === 'dias' ? { a_cada_dias: x.intervalo_dias ?? null, a_partir_de: x.data_inicio ?? null } : {}),
           conta: x.carteira || null,
           resolvida_este_mes: !!x.resolvida_no_mes,
           ...(x.data_fim ? { termina_em: x.data_fim } : {}),

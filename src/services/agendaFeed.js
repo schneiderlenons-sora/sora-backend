@@ -130,7 +130,7 @@ async function montarFeed(grupoId, deStr, ateStr, opts = {}) {
     try {
       const { ocorrenciasDeFixas } = require('./ocorrenciasFixas');
       let { data: recs, error } = await supabase.from('recorrencias')
-        .select('id, tipo, descricao, valor, dia_vencimento, frequencia, dia_semana, mes_vencimento, data_inicio, data_fim, ativa')
+        .select('id, tipo, descricao, valor, dia_vencimento, frequencia, dia_semana, intervalo_dias, mes_vencimento, data_inicio, data_fim, ativa')
         .eq('grupo_id', grupoId).eq('ativa', true);
       // Coluna de frequência faltando (migration antiga) → lê como sempre leu;
       // sem `frequencia` o `venceHoje` trata tudo como mensal.

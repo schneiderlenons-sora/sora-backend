@@ -34,7 +34,7 @@ async function resolvidasNoMes(recorrencias, ym) {
   const resolvidas = new Set();
   try {
     const ids = (recorrencias || [])
-      .filter((r) => r && r.id && (r.frequencia || 'mensal') !== 'semanal')
+      .filter((r) => r && r.id && !['semanal', 'dias'].includes(r.frequencia || 'mensal'))
       .map((r) => r.id);
     if (!ids.length || !ym) return resolvidas;
 

@@ -8,7 +8,8 @@
 // =====================================================================
 const supabase = require('../db/supabase');
 const { categorizarDescricao } = require('./categorizar');
-const { calcularDataFim } = require('./frequenciaRecorrencia');
+const { calcularDataFim, ancoraDoIntervalo, intervaloDoPedido } = require('./frequenciaRecorrencia');
+
 // Conta fixa em moeda estrangeira (migration 160): o valor informado está na
 // moeda DA CARTEIRA, igual à transação avulsa. Ver `moedaDaCarteira` abaixo.
 const { normalizarMoeda, taxasParaBase, moedaBaseDoGrupo, camposTransacao } = require('./moeda');
@@ -65,6 +66,7 @@ async function criarRecorrencia({
   grupoId, criadoPor, tipo, categoria, valor, dia_vencimento, descricao, carteira, valor_variavel,
   modo_lancamento, lembrete,
   frequencia, dia_semana, mes_vencimento, repeticoes, lembrete_dias,
+  intervalo_dias, data_inicio,
 }) {
   const ehReceita = tipo === 'Recebimento';
   const desc = (descricao || '').toString().slice(0, 120);
@@ -118,25 +120,36 @@ async function criarRecorrencia({
   // lançamento, e ele sai de sincronia com um restart no meio do laço, um
   // lançamento manual ou um restore. A data é imutável depois de escrita.
   const hojeSP = new Date().toLocaleDateString('en-CA', { timeZone: 'America/Sao_Paulo' });
-  const freq = ['semanal', 'mensal', 'anual'].includes(frequencia) ? frequencia : 'mensal';
+  const freq = ['semanal', 'mensal', 'anual', 'dias'].includes(frequencia) ? frequencia : 'mensal';
   const diaSem = freq === 'semanal' ? Math.max(0, Math.min(6, parseInt(dia_semana, 10) || 0)) : null;
   const mesVen = freq === 'anual'   ? Math.max(1, Math.min(12, parseInt(mes_vencimento, 10) || 1)) : null;
+  // "A cada X dias" (242): sem intervalo válido, recusa — virar mensal calado
+  // lançaria dinheiro num ritmo que a pessoa não escolheu.
+  const intervalo = freq === 'dias' ? intervaloDoPedido(intervalo_dias) : null;
+  if (freq === 'dias' && !intervalo) {
+    const e = new Error('Escolha de quantos em quantos dias (2 a 365).'); e.status = 400; throw e;
+  }
+  const inicio = freq === 'dias' ? ancoraDoIntervalo(data_inicio, intervalo, hojeSP) : hojeSP;
+  // O dia do mês da âncora: só pra ordenar listas e pras telas antigas.
+  if (freq === 'dias') base.dia_vencimento = Number(inicio.slice(8, 10));
   const extra157 = {
     frequencia: freq,
     dia_semana:     diaSem,
     mes_vencimento: mesVen,
+    ...(freq === 'dias' ? { intervalo_dias: intervalo } : {}),
     repeticoes:     Number(repeticoes) > 0 ? Math.min(999, parseInt(repeticoes, 10)) : null,
     lembrete_dias:  Math.max(0, Math.min(30, parseInt(lembrete_dias, 10) || 0)),
-    data_inicio:    hojeSP,
+    data_inicio:    inicio,
     // ⚠️ `diaSemana`/`mesVencimento` VÃO JUNTO: sem eles a data final conta
     // a partir de HOJE em vez da primeira ocorrência, e "12x" entrega 11.
     data_fim: calcularDataFim({
       frequencia: freq,
       repeticoes,
-      dataInicio: hojeSP,
+      dataInicio: inicio,
       diaVencimento: base.dia_vencimento,
       diaSemana: diaSem,
       mesVencimento: mesVen,
+      intervaloDias: intervalo,
     }),
   };
 
@@ -152,6 +165,11 @@ async function criarRecorrencia({
   // nov/2026: 20 contas criadas depois da 157 saíram assim, causa não achada —
   // este log é o que vai mostrá-la.
   if (ins.error) console.warn('[recorrencias] insert completo falhou, caindo de camada:', ins.error.message);
+  // ⚠️ "A cada X dias" NÃO cai de camada: as de baixo gravariam uma conta
+  // MENSAL no lugar da quinzenal, e o cron lançaria no ritmo errado.
+  if (ins.error && freq === 'dias') {
+    const e = new Error('migration_242'); e.status = 409; e.codigo = 'migration_242'; throw e;
+  }
   if (ins.error) ins = await supabase.from('recorrencias').insert({ ...base, ...variavel, ...modo, criado_por: criadoPor }).select().single();
   if (ins.error) ins = await supabase.from('recorrencias').insert({ ...base, ...variavel, criado_por: criadoPor }).select().single();
   if (ins.error) ins = await supabase.from('recorrencias').insert({ ...base, ...variavel }).select().single();

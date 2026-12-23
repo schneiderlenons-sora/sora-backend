@@ -28,7 +28,7 @@
 // compara o "a pagar" com uma cópia congelada da lógica que vivia lá.
 // =============================================================================
 
-const { venceHoje } = require('./frequenciaRecorrencia');
+const { venceHoje, variasNoMes } = require('./frequenciaRecorrencia');
 
 const DIA_MS = 864e5;
 
@@ -71,7 +71,8 @@ function ocorrenciasDeFixas(dados, janela, opcoes = {}) {
 
   // 1. As ocorrências do calendário.
   for (const r of recs) {
-    const semanal = (r.frequencia || 'mensal') === 'semanal';
+    // Semanal e "a cada X dias" caem várias vezes no mês: a chave mensal não vale.
+    const semanal = variasNoMes(r);
     for (const d of dias) {
       if (!venceHoje(r, d)) continue;
       const comp = d.slice(0, 7);

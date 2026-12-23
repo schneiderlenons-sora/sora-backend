@@ -77,7 +77,7 @@ router.get('/:phone', auth, async (req, res) => {
       .order('dia_vencimento', { ascending: true });
     // Tolerante às migrations 066 (valor_variavel) e 112 (modo/lembrete):
     // tenta com tudo e vai tirando o que o banco ainda não tem.
-    const c157 = 'frequencia, dia_semana, mes_vencimento, repeticoes, data_inicio, data_fim, lembrete_dias';
+    const c157 = 'frequencia, dia_semana, intervalo_dias, mes_vencimento, repeticoes, data_inicio, data_fim, lembrete_dias';
     let { data, error } = await listar(`${cols}, valor_variavel, modo_lancamento, lembrete, ${c157}`);
     if (error) ({ data, error } = await listar(`${cols}, valor_variavel, modo_lancamento, lembrete`));
     if (error) ({ data, error } = await listar(`${cols}, valor_variavel`));
@@ -103,6 +103,7 @@ router.get('/:phone', auth, async (req, res) => {
       // vazio (que a pessoa leria como "não configurado") antes da migration.
       frequencia:     r.frequencia || 'mensal',
       dia_semana:     r.dia_semana ?? null,
+      intervalo_dias: r.intervalo_dias ?? null,
       mes_vencimento: r.mes_vencimento ?? null,
       repeticoes:     r.repeticoes ?? null,
       data_fim:       r.data_fim ?? null,
@@ -118,6 +119,7 @@ router.post('/', auth, exigirPermissao('admin', 'escrita'), async (req, res) => 
       tipo, categoria, valor, dia_vencimento, descricao, carteira, valor_variavel,
       modo_lancamento, lembrete,
       frequencia, dia_semana, mes_vencimento, repeticoes, lembrete_dias,
+      intervalo_dias, data_inicio,
     } = req.body;
     const { criarRecorrencia } = require('../services/recorrencias');
     const row = await criarRecorrencia({
@@ -126,9 +128,13 @@ router.post('/', auth, exigirPermissao('admin', 'escrita'), async (req, res) => 
       tipo, categoria, valor, dia_vencimento, descricao, carteira, valor_variavel,
       modo_lancamento, lembrete,
       frequencia, dia_semana, mes_vencimento, repeticoes, lembrete_dias,
+      intervalo_dias, data_inicio,
     });
     res.json(row);
-  } catch (err) { res.status(500).json({ erro: err.message }); }
+  } catch (err) {
+    if (err.codigo === 'migration_242') return res.status(409).json({ erro: 'A opção "a cada X dias" ainda está sendo liberada. Tente de novo em alguns minutos.', codigo: 'migration_242' });
+    res.status(err.status || 500).json({ erro: err.message });
+  }
 });
 
 // PUT /api/recorrencias/:id — edita uma recorrência existente (categoria,
@@ -144,6 +150,7 @@ router.put('/:id', auth, exigirPermissao('admin', 'escrita'), async (req, res) =
     const {
       categoria, valor, dia_vencimento, descricao, carteira, modo_lancamento, lembrete,
       frequencia, dia_semana, mes_vencimento, repeticoes, lembrete_dias,
+      intervalo_dias, data_inicio,
     } = req.body;
     const MODOS = ['lancar', 'prever', 'nao_lancar'];
     const patch = {};
@@ -194,15 +201,19 @@ router.put('/:id', auth, exigirPermissao('admin', 'escrita'), async (req, res) =
     // ⚠️ Select tolerante: pedir colunas da 157 antes da migration derruba a
     // leitura inteira, e com ela a propagação de categoria que já funcionava.
     let { data: antes } = await supabase.from('recorrencias')
-      .select('categoria, descricao, dia_vencimento, frequencia, repeticoes, data_inicio, dia_semana, mes_vencimento')
+      .select('categoria, descricao, dia_vencimento, frequencia, repeticoes, data_inicio, dia_semana, mes_vencimento, intervalo_dias')
       .eq('id', req.params.id).eq('grupo_id', req.grupoId).maybeSingle();
+    // Sem a 242 a coluna nova derruba a leitura: tenta sem ela antes da mínima.
+    if (!antes) ({ data: antes } = await supabase.from('recorrencias')
+      .select('categoria, descricao, dia_vencimento, frequencia, repeticoes, data_inicio, dia_semana, mes_vencimento')
+      .eq('id', req.params.id).eq('grupo_id', req.grupoId).maybeSingle());
     if (!antes) ({ data: antes } = await supabase.from('recorrencias')
       .select('categoria, descricao, dia_vencimento')
       .eq('id', req.params.id).eq('grupo_id', req.grupoId).maybeSingle());
 
     // ── Migration 157 ──────────────────────────────────────────────────────
     const patch157 = {};
-    if (frequencia !== undefined && ['semanal', 'mensal', 'anual'].includes(frequencia)) {
+    if (frequencia !== undefined && ['semanal', 'mensal', 'anual', 'dias'].includes(frequencia)) {
       patch157.frequencia = frequencia;
       // ⚠️ Trocar de frequência tem de LIMPAR o campo da outra. Uma semanal que
       // virou mensal com o `dia_semana` sobrando dispararia toda semana pra
@@ -220,11 +231,32 @@ router.put('/:id', auth, exigirPermissao('admin', 'escrita'), async (req, res) =
       patch157.lembrete_dias = Math.max(0, Math.min(30, parseInt(lembrete_dias, 10) || 0));
     }
 
+    // ── "A cada X dias" (migration 242) ────────────────────────────────────
+    const freqFinal = patch157.frequencia || antes?.frequencia || 'mensal';
+    if (freqFinal === 'dias') {
+      const { intervaloDoPedido, ancoraDoIntervalo } = require('../services/frequenciaRecorrencia');
+      const intervalo = intervaloDoPedido(intervalo_dias !== undefined ? intervalo_dias : antes?.intervalo_dias);
+      if (!intervalo) return res.status(400).json({ erro: 'Escolha de quantos em quantos dias (2 a 365).' });
+      const hojeAnc = new Date().toLocaleDateString('en-CA', { timeZone: 'America/Sao_Paulo' });
+      // A âncora só muda se a pessoa mandar outra data; senão fica a de antes
+      // (o ritmo não pode pular por ela ter editado só o valor).
+      const veioData = data_inicio !== undefined && data_inicio !== null && data_inicio !== '';
+      const ancora = veioData || antes?.frequencia !== 'dias'
+        ? ancoraDoIntervalo(veioData ? data_inicio : null, intervalo, hojeAnc)
+        : String(antes?.data_inicio || hojeAnc).slice(0, 10);
+      patch157.intervalo_dias = intervalo;
+      patch157.data_inicio = ancora;
+      patch.dia_vencimento = Number(ancora.slice(8, 10));
+    } else if (antes?.intervalo_dias != null) {
+      // Saiu do "a cada X dias": o intervalo velho não pode ficar sobrando.
+      patch157.intervalo_dias = null;
+    }
+
     // ⚠️ `data_fim` é DERIVADA, nunca vem do cliente — e sai da `data_inicio`
     // ORIGINAL, não de hoje. Recalcular a partir de hoje faria "12x" reiniciar
     // a contagem a cada edição: uma recorrência que já rodou 10 meses ganharia
     // mais 12 sem ninguém ter pedido.
-    if (repeticoes !== undefined || frequencia !== undefined) {
+    if (repeticoes !== undefined || frequencia !== undefined || patch157.data_inicio || patch157.intervalo_dias) {
       const { calcularDataFim } = require('../services/frequenciaRecorrencia');
       const hojeSP = new Date().toLocaleDateString('en-CA', { timeZone: 'America/Sao_Paulo' });
       const reps = repeticoes !== undefined ? repeticoes : antes?.repeticoes;
@@ -232,12 +264,13 @@ router.put('/:id', auth, exigirPermissao('admin', 'escrita'), async (req, res) =
       patch157.data_fim = calcularDataFim({
         frequencia: patch157.frequencia || antes?.frequencia || 'mensal',
         repeticoes: patch157.repeticoes,
-        dataInicio: (antes?.data_inicio && String(antes.data_inicio).slice(0, 10)) || hojeSP,
+        dataInicio: patch157.data_inicio || (antes?.data_inicio && String(antes.data_inicio).slice(0, 10)) || hojeSP,
         diaVencimento: patch.dia_vencimento ?? antes?.dia_vencimento,
         // ⚠️ Sem estes dois a contagem parte da data de criação, não da
         // primeira ocorrência — e "12x" vira 11.
         diaSemana: patch157.dia_semana ?? antes?.dia_semana,
         mesVencimento: patch157.mes_vencimento ?? antes?.mes_vencimento,
+        intervaloDias: patch157.intervalo_dias ?? antes?.intervalo_dias,
       });
     }
 
@@ -262,6 +295,11 @@ router.put('/:id', auth, exigirPermissao('admin', 'escrita'), async (req, res) =
     //    de qualquer jeito, então a edição não perde a conversão, só o rótulo.
     let { data, error } = await salvar({ ...patch, ...patch112, ...patch157, ...patchMoeda });
     if (error && Object.keys(patchMoeda).length) ({ data, error } = await salvar({ ...patch, ...patch112, ...patch157 }));
+    // ⚠️ "A cada X dias" não cai de camada: a de baixo salvaria o resto e a
+    // conta seguiria no ritmo antigo, com a tela dizendo que virou quinzenal.
+    if (error && freqFinal === 'dias') {
+      return res.status(409).json({ erro: 'A opção "a cada X dias" ainda está sendo liberada. Tente de novo em alguns minutos.', codigo: 'migration_242' });
+    }
     if (error && Object.keys(patch157).length) ({ data, error } = await salvar({ ...patch, ...patch112 }));
     if (error && /modo_lancamento|lembrete/i.test(error.message || '') && Object.keys(patch).length) {
       ({ data, error } = await salvar(patch));

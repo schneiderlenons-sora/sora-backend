@@ -366,7 +366,7 @@ async function lerRecorrenciasAtivas(grupoId, ym) {
   const supabase = require('../db/supabase');
   const { resolvidasNoMes } = require('./resolvidasNoMes');
   const cols = 'id, tipo, categoria, valor, dia_vencimento, descricao, carteira, ativa, created_at';
-  const c157 = 'frequencia, dia_semana, mes_vencimento, repeticoes, data_inicio, data_fim';
+  const c157 = 'frequencia, dia_semana, intervalo_dias, mes_vencimento, repeticoes, data_inicio, data_fim';
   const listar = (sel) => supabase.from('recorrencias').select(sel).eq('grupo_id', grupoId).eq('ativa', true);
   let { data, error } = await listar(`${cols}, valor_variavel, modo_lancamento, ${c157}`);
   if (error) ({ data, error } = await listar(`${cols}, valor_variavel, modo_lancamento`));

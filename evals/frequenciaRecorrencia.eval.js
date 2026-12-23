@@ -237,6 +237,52 @@ console.log('── 10. primeira ocorrência ──');
 }
 console.log('  ok');
 
+// ── "A cada X dias" (migration 242) ──────────────────────────────────────────
+console.log('§X a cada X dias (quinzenal = 14)');
+{
+  const { variasNoMes, somarDias } = require('../src/services/frequenciaRecorrencia');
+  const { ancoraDoIntervalo } = require('../src/services/frequenciaRecorrencia');
+  const q = { frequencia: 'dias', intervalo_dias: 14, data_inicio: '2026-12-23' };
+  // Varre 2 anos dia a dia: cai EXATAMENTE de 14 em 14, a começar na âncora.
+  let ultima = null, vezes = 0;
+  for (let d = '2026-12-01'; d <= '2028-12-31'; d = somarDias(d, 1)) {
+    if (!venceHoje(q, d)) continue;
+    if (ultima) eq(Math.round((Date.parse(d) - Date.parse(ultima)) / 86400000), 14, `intervalo entre ${ultima} e ${d}`);
+    else eq(d, '2026-12-23', 'a primeira é a própria âncora');
+    ultima = d; vezes += 1;
+  }
+  eq(vezes, 53, 'de 23/12/2026 a 31/12/2028 são 53 quinzenas');
+  // Atravessa o horário de verão / fim de ano / bissexto sem escorregar um dia.
+  eq(venceHoje({ frequencia: 'dias', intervalo_dias: 10, data_inicio: '2028-02-20' }, '2028-03-01'), true, 'bissexto: 20/02 + 10 = 01/03 em 2028');
+  eq(venceHoje({ frequencia: 'dias', intervalo_dias: 10, data_inicio: '2027-02-20' }, '2027-03-02'), true, 'não bissexto: 20/02 + 10 = 02/03 em 2027');
+  // ⚠️ Sem âncora ou sem intervalo NÃO dispara (nunca cai no mensal calado).
+  eq(venceHoje({ frequencia: 'dias', intervalo_dias: 14, dia_vencimento: 23 }, '2026-12-23'), false, 'sem data_inicio não dispara');
+  eq(venceHoje({ frequencia: 'dias', data_inicio: '2026-12-23', dia_vencimento: 23 }, '2026-12-23'), false, 'sem intervalo não dispara');
+  eq(venceHoje({ frequencia: 'dias', intervalo_dias: 1, data_inicio: '2026-12-23' }, '2026-12-24'), false, 'intervalo 1 é inválido (2 a 365)');
+  // Antes da âncora não dispara; depois do fim também não.
+  eq(venceHoje({ ...q, data_inicio: '2027-01-06' }, '2026-12-23'), false, 'antes da âncora não dispara');
+  eq(venceHoje({ ...q, data_fim: '2027-01-06' }, '2027-01-20'), false, 'depois do fim não dispara');
+  // Duração: 3x de 14 em 14 a partir de 23/12 termina em 20/01 (3ª vez).
+  eq(calcularDataFim({ frequencia: 'dias', repeticoes: 3, dataInicio: '2026-12-23', intervaloDias: 14 }), '2027-01-20', '3x termina na 3ª ocorrência');
+  eq(calcularDataFim({ frequencia: 'dias', repeticoes: 3, dataInicio: '2026-12-23' }), null, 'sem intervalo não inventa fim');
+  eq(primeiraOcorrencia({ frequencia: 'dias', dataInicio: '2026-12-30' }), '2026-12-30', 'a primeira é a data de início');
+  // Lembrete 2 dias antes.
+  eq(lembreteHoje({ ...q, lembrete_dias: 2 }, '2027-01-04'), true, 'lembrete 2 dias antes da quinzena de 06/01');
+  // Cai várias vezes no mês → chaves mensais desligadas.
+  eq(variasNoMes(q), true, 'a cada X dias cai várias vezes no mês');
+  eq(variasNoMes({ frequencia: 'semanal' }), true, 'semanal também');
+  eq(variasNoMes({ frequencia: 'mensal' }), false, 'mensal não');
+  eq(variasNoMes({}), false, 'sem frequência = mensal');
+  // Âncora no passado rola pro mesmo ciclo, a partir de hoje.
+  eq(ancoraDoIntervalo('2026-12-20', 15, '2026-12-23'), '2027-01-04', '20/12 de 15 em 15 → 04/01');
+  eq(ancoraDoIntervalo('2026-12-09', 14, '2026-12-23'), '2026-12-23', 'cai hoje → hoje');
+  eq(ancoraDoIntervalo('2026-12-30', 14, '2026-12-23'), '2026-12-30', 'futuro fica');
+  eq(ancoraDoIntervalo('lixo', 14, '2026-12-23'), '2026-12-23', 'inválida → hoje');
+  // As outras frequências não mudaram: mensal ignora intervalo_dias sobrando.
+  eq(venceHoje({ frequencia: 'mensal', dia_vencimento: 5, intervalo_dias: 14, data_inicio: '2026-12-01' }, '2026-12-05'), true, 'mensal ignora intervalo');
+}
+console.log('  ok');
+
 console.log('');
 if (falhas.length) {
   console.error(`✗ ${falhas.length} falha(s):`);

@@ -175,7 +175,7 @@ async function coletar(grupoId, janela) {
 
   const [recs, vinc, ajs, carteiras] = await Promise.all([
     supabase.from('recorrencias')
-      .select('id, tipo, descricao, categoria, valor, valor_variavel, dia_vencimento, frequencia, dia_semana, mes_vencimento, data_inicio, data_fim, repeticoes, ativa')
+      .select('id, tipo, descricao, categoria, valor, valor_variavel, dia_vencimento, frequencia, dia_semana, intervalo_dias, mes_vencimento, data_inicio, data_fim, repeticoes, ativa')
       .eq('grupo_id', grupoId).eq('ativa', true).eq('tipo', 'Recebimento')
       .then((r) => r, () => ({ data: [] })),
     supabase.from('transacoes').select('recorrencia_id, competencia')

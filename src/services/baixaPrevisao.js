@@ -38,7 +38,7 @@ const iso = (d) =>
 // mais de um mês, sem um erro no log. Os evals testavam só o casamento puro.
 // Hoje a lista de colunas é exportada e `eval:casar-previsao` a confere contra
 // as colunas reais da tabela; e a falha de leitura vai pro log.
-const COLUNAS_RECORRENCIA = 'id, descricao, categoria, tipo, valor, dia_vencimento, carteira, valor_variavel, frequencia, dia_semana, mes_vencimento, data_inicio, data_fim, ativa';
+const COLUNAS_RECORRENCIA = 'id, descricao, categoria, tipo, valor, dia_vencimento, carteira, valor_variavel, frequencia, dia_semana, intervalo_dias, mes_vencimento, data_inicio, data_fim, ativa';
 
 async function previsoesAbertas(grupoId, de, ate, quitacoes = [], ajustes = []) {
   const { data: recs, error } = await supabase.from('recorrencias')

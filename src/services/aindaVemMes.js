@@ -17,7 +17,7 @@
 
 const { proximoVencimento } = require('./vencimentoDivida');
 const { usaMinhaParte, valorNoPrevisto } = require('./parteNaFatura');
-const { venceHoje, ultimoDiaDoMes } = require('./frequenciaRecorrencia');
+const { venceHoje, ultimoDiaDoMes, intervaloValido } = require('./frequenciaRecorrencia');
 
 const cent = (n) => Math.round((Number(n) || 0) * 100) / 100;
 const pad = (n) => String(n).padStart(2, '0');
@@ -37,6 +37,8 @@ function ocorrenciasNoMes(r, ym, deDia = 1) {
   const freq = r.frequencia || 'mensal';
   const semAgenda = freq === 'semanal'
     ? !Number.isInteger(Number(r.dia_semana))
+    : freq === 'dias'
+      ? !intervaloValido(r) || !r.data_inicio
     : freq === 'anual'
       ? !Number(r.mes_vencimento)
       : !Number(r.dia_vencimento);
@@ -78,6 +80,7 @@ function itemPrevistoDe(r) {
     valor_variavel: r.valor_variavel ?? undefined,
     frequencia: r.frequencia ?? undefined,
     dia_semana: r.dia_semana ?? undefined,
+    intervalo_dias: r.intervalo_dias ?? undefined,
     mes_vencimento: r.mes_vencimento ?? undefined,
     data_inicio: r.data_inicio ?? undefined,
     data_fim: r.data_fim ?? undefined,

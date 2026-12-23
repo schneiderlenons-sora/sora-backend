@@ -55,6 +55,50 @@ function diaBate(diaVenc, hojeStr) {
   return dia === ultimo && alvo > ultimo;
 }
 
+/** Junta ano/mês/dia numa string ISO. */
+function iso(ano, mes, dia) {
+  return `${ano}-${String(mes).padStart(2, '0')}-${String(dia).padStart(2, '0')}`;
+}
+
+/**
+ * Dias corridos de `de` até `ate` ('YYYY-MM-DD'). Negativo se `ate` vem antes.
+ *
+ * ⚠️ Por Date.UTC das PARTES: em hora local, o dia em que muda o horário de
+ * verão tem 23 ou 25 horas e a divisão por 86.400.000 erraria por um.
+ */
+function diasEntre(de, ate) {
+  const a = partes(de), b = partes(ate);
+  return Math.round((Date.UTC(b.ano, b.mes - 1, b.dia) - Date.UTC(a.ano, a.mes - 1, a.dia)) / 86400000);
+}
+
+/** Soma `n` dias a 'YYYY-MM-DD'. */
+function somarDias(isoStr, n) {
+  const { ano, mes, dia } = partes(isoStr);
+  const d = new Date(Date.UTC(ano, mes - 1, dia + n));
+  return iso(d.getUTCFullYear(), d.getUTCMonth() + 1, d.getUTCDate());
+}
+
+/** `intervalo_dias` utilizável (2 a 365) ou null. */
+function intervaloValido(rec) {
+  const n = Number(rec && rec.intervalo_dias);
+  return Number.isInteger(n) && n >= 2 && n <= 365 ? n : null;
+}
+
+/**
+ * Cai MAIS DE UMA VEZ no mesmo mês? Semanal e "a cada X dias" (migration 242).
+ *
+ * ⚠️ É ISTO QUE DESLIGA AS CHAVES POR MÊS (`recorrencia_id + competencia`):
+ * pular, mover, "Paguei", vínculo de quitação. Numa conta que cai várias vezes
+ * no mês, a chave mensal faria a 1ª ocorrência resolver (ou esconder) as
+ * outras. "A cada X dias" entra aqui mesmo com X grande: o mês em que ela cai
+ * duas vezes não é previsível pela tela, e errar pro lado de NÃO deduplicar é
+ * o que o cron já faz pela semanal (dedupe diário).
+ */
+function variasNoMes(rec) {
+  const freq = (rec && rec.frequencia) || 'mensal';
+  return freq === 'semanal' || freq === 'dias';
+}
+
 /**
  * A recorrência já terminou?
  *
@@ -98,13 +142,19 @@ function venceHoje(rec, hojeStr) {
     return diaBate(rec.dia_vencimento, hojeStr);
   }
 
+  // "A cada X dias" (242): a ÂNCORA é `data_inicio` — vence nela e depois de X
+  // em X dias. ⚠️ Sem âncora ou sem intervalo NÃO dispara: cair no mensal pelo
+  // `dia_vencimento` lançaria dinheiro numa data que a pessoa não escolheu.
+  if (freq === 'dias') {
+    const n = intervaloValido(rec);
+    if (!n || !inicio) return false;
+    const d = diasEntre(inicio, hojeStr);
+    return d >= 0 && d % n === 0;
+  }
+
   return diaBate(rec.dia_vencimento, hojeStr);
 }
 
-/** Junta ano/mês/dia numa string ISO. */
-function iso(ano, mes, dia) {
-  return `${ano}-${String(mes).padStart(2, '0')}-${String(dia).padStart(2, '0')}`;
-}
 
 /**
  * PRIMEIRA vez que esta recorrência vai disparar, a partir de `dataInicio`.
@@ -125,6 +175,9 @@ function primeiraOcorrencia({ frequencia, dataInicio, diaVencimento, diaSemana, 
   if (!/^\d{4}-\d{2}-\d{2}$/.test(base)) return null;
   const { ano, mes, dia } = partes(base);
   const freq = frequencia || 'mensal';
+
+  // "A cada X dias": a data de início É a primeira vez.
+  if (freq === 'dias') return base;
 
   if (freq === 'semanal') {
     const alvo = Number(diaSemana);
@@ -161,7 +214,7 @@ function primeiraOcorrencia({ frequencia, dataInicio, diaVencimento, diaSemana, 
  * nota em `primeiraOcorrencia`.
  */
 function calcularDataFim({
-  frequencia, repeticoes, dataInicio, diaVencimento, diaSemana, mesVencimento,
+  frequencia, repeticoes, dataInicio, diaVencimento, diaSemana, mesVencimento, intervaloDias,
 }) {
   const n = Number(repeticoes);
   if (!Number.isFinite(n) || n <= 0) return null;      // sempre
@@ -179,6 +232,12 @@ function calcularDataFim({
   if (freq === 'semanal') {
     const d = new Date(ano, mes - 1, dia + passos * 7);
     return iso(d.getFullYear(), d.getMonth() + 1, d.getDate());
+  }
+
+  if (freq === 'dias') {
+    const intervalo = intervaloValido({ intervalo_dias: intervaloDias });
+    if (!intervalo) return null;
+    return somarDias(primeira, passos * intervalo);
   }
 
   const mesesAdiante = freq === 'anual' ? passos * 12 : passos;
@@ -207,7 +266,30 @@ function lembreteHoje(rec, hojeStr) {
   return venceHoje(rec, alvoStr);
 }
 
+/**
+ * "A cada X dias" (migration 242): a âncora é a PRÓXIMA vez, nunca o passado.
+ *
+ * Data que já passou ROLA pro primeiro dia do mesmo ciclo a partir de hoje:
+ * quem diz "o último barbeiro foi dia 20, de 15 em 15" mantém o ritmo (04/01,
+ * 19/01…) sem a Sora inventar ocorrências atrasadas entre o dia 20 e hoje.
+ * Data inválida ou ausente = hoje.
+ */
+function ancoraDoIntervalo(dataInicio, intervalo, hojeSP) {
+  const d = String(dataInicio || '').slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) return hojeSP;
+  const atras = diasEntre(d, hojeSP);
+  if (atras <= 0) return d;
+  return somarDias(d, Math.ceil(atras / intervalo) * intervalo);
+}
+
+/** 2 a 365, ou null se não der pra usar. */
+function intervaloDoPedido(v) {
+  const n = parseInt(v, 10);
+  return Number.isInteger(n) && n >= 2 && n <= 365 ? n : null;
+}
+
 module.exports = {
   venceHoje, lembreteHoje, calcularDataFim, jaTerminou, primeiraOcorrencia,
-  diaBate, diaDaSemana, ultimoDiaDoMes,
+  diaBate, diaDaSemana, ultimoDiaDoMes, variasNoMes, intervaloValido, diasEntre, somarDias,
+  ancoraDoIntervalo, intervaloDoPedido,
 };
