@@ -18,9 +18,10 @@
 // Variáveis no Render: OUTLOOK_AGENDA_CLIENT_ID, OUTLOOK_AGENDA_CLIENT_SECRET
 // (o "valor" do segredo, não o id dele). Opcionais: OUTLOOK_AGENDA_ENC_KEY
 // (padrão: a do Google; ⚠️ trocar derruba todas as conexões),
-// OUTLOOK_AGENDA_TENANT (padrão `common`), OUTLOOK_AGENDA_REDIRECT. Aberta a
-// todos só com OUTLOOK_AGENDA_LIBERADA=1; até lá, só OUTLOOK_AGENDA_TESTADORES
-// (padrão: a conta de testes).
+// OUTLOOK_AGENDA_TENANT (padrão `common`), OUTLOOK_AGENDA_REDIRECT.
+// LIBERADA A TODOS (23/12/2026, testada pelo dono com o Outlook dele). Para
+// esconder de novo sem deploy: OUTLOOK_AGENDA_LIBERADA=0, e aí só
+// OUTLOOK_AGENDA_TESTADORES (padrão: a conta de testes) veem.
 // =====================================================================
 const crypto = require('crypto');
 const E = require('./googleAgendaEventos');
@@ -49,7 +50,7 @@ const configurado = () => !!env('OUTLOOK_AGENDA_CLIENT_ID') && !!env('OUTLOOK_AG
 /** A pessoa pode ver a opção? Sem configuração, ninguém (e sem ir ao banco). */
 async function liberadoPara(userId, db = banco()) {
   if (!configurado()) return false;
-  if (env('OUTLOOK_AGENDA_LIBERADA') === '1') return true;
+  if (env('OUTLOOK_AGENDA_LIBERADA') !== '0') return true;
   const lista = (env('OUTLOOK_AGENDA_TESTADORES') || 'comercialsora@gmail.com').toLowerCase().split(/[,;\s]+/);
   const { data } = await db.from('users').select('email').eq('id', userId).maybeSingle();
   return !!data?.email && lista.includes(data.email.toLowerCase());

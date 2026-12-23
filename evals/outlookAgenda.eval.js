@@ -1,6 +1,7 @@
 // eval:outlook-agenda — Sora → agenda do Outlook, com banco e Microsoft de mentira.
 process.env.OUTLOOK_AGENDA_CLIENT_ID = 'id';
 process.env.OUTLOOK_AGENDA_CLIENT_SECRET = 'segredo';
+process.env.OUTLOOK_AGENDA_LIBERADA = '0';
 process.env.GOOGLE_AGENDA_ENC_KEY = 'x'.repeat(40);
 process.env.SUPABASE_URL = process.env.SUPABASE_URL || 'http://localhost';
 const E = require('../src/services/googleAgendaEventos');
@@ -140,6 +141,7 @@ const noOutlook = (cid) => Object.values(ms.evs).filter((e) => e.cal === cid).ma
   const conectar = () => O.concluirConexao({ code: 'c', state: O.criarState('u1') }, db);
 
   eq(await O.liberadoPara('u1', db), false, 'fora do teste: não aparece');
+  process.env.OUTLOOK_AGENDA_LIBERADA = ''; eq(await O.liberadoPara('u1', db), true, 'liberada a todos por padrão'); process.env.OUTLOOK_AGENDA_LIBERADA = '0';
   ms.escopo = 'User.Read';
   eq([await conectar(), db.tabelas[T].length], ['sem-permissao', 0], 'recusou a agenda: não conecta');
   ms.escopo = O.ESCOPO;
