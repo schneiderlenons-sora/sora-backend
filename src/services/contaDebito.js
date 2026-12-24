@@ -13,7 +13,22 @@ const supabase = require('../db/supabase');
 const { moverSaldo } = require('./saldoCarteira');
 const { CATEGORIA_FATURA, ehPagamentoFatura } = require('./categorizar');
 
-async function debitarConta({ grupoId, walletId, valor, categoria, observacao, userId, data }) {
+/**
+ * O débito sai marcado como transferência (fora dos gastos do mês)?
+ *
+ * · Pagamento de fatura: sempre (quitação de dívida, não consumo).
+ * · `movimentacao: true`: quem chama diz que é dinheiro SEU mudando de lugar —
+ *   aporte em investimento ou meta. ⚠️ Relato do Fabricio (24/12/2026): o
+ *   aporte entrava como Gasto e inflava a despesa do mês, enquanto o resgate
+ *   (creditarConta) já saía como transferência. Agora os dois lados batem.
+ *   Explícito de propósito: pagar uma dívida com a categoria do pedido continua
+ *   sendo gasto.
+ */
+function debitoEhTransferencia({ categoria, movimentacao } = {}) {
+  return movimentacao === true || ehPagamentoFatura(categoria);
+}
+
+async function debitarConta({ grupoId, walletId, valor, categoria, observacao, userId, data, movimentacao }) {
   const v = parseFloat(valor);
   if (!grupoId || !walletId || !v || v <= 0) return null;
 
@@ -34,9 +49,9 @@ async function debitarConta({ grupoId, walletId, valor, categoria, observacao, u
     pago:          true,
     data:          data || new Date().toISOString(),
   };
-  // Pagamento de fatura = transferência (quitação de dívida), não consumo.
-  // Marca a flag pra sair dos relatórios de gasto (migration 046).
-  const ehTransferencia = ehPagamentoFatura(categoria);
+  // Pagamento de fatura e aporte = transferência, não consumo. Marca a flag pra
+  // sair dos relatórios de gasto (migration 046). O saldo anda igual (abaixo).
+  const ehTransferencia = debitoEhTransferencia({ categoria, movimentacao });
   let { data: tx, error } = await supabase.from('transacoes')
     .insert(ehTransferencia ? { ...base, transferencia: true } : base)
     .select().single();
@@ -168,4 +183,4 @@ async function registrarFaturaExterna({ grupoId, valor, observacao, userId }) {
   return { tx, externo: true };
 }
 
-module.exports = { debitarConta, creditarConta, registrarTransferencia, registrarFaturaExterna };
+module.exports = { debitoEhTransferencia, debitarConta, creditarConta, registrarTransferencia, registrarFaturaExterna };

@@ -209,6 +209,7 @@ router.post('/:id/aporte', auth, exigirPermissao('admin', 'escrita'), async (req
           grupoId: req.grupoId, walletId: req.body.wallet_id, valor: v,
           categoria: 'Metas', observacao: `Aporte: ${meta.titulo || 'meta'}`,
           userId: req.userId, data,
+          movimentacao: true, // guardar na meta não é gasto; o resgate já é transferência
         });
       } catch (e) { debito = { erro: e.message }; }
     }

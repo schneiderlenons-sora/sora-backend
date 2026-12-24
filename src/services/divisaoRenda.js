@@ -251,6 +251,57 @@ async function aReceberNoMes(grupoId, mes, agora = new Date()) {
 }
 
 /** O plano + os números do mês (o que a aba mostra). null = sem plano. */
+/** Categorias que a Sora grava nos aportes (espelho de CATEGORIAS_APORTE na tela). */
+const CATEGORIAS_APORTE = ['Investimentos', 'Metas'];
+
+/**
+ * Aportes do mês que o RESUMO não conta: saída marcada como transferência em
+ * Investimentos / Metas (ou subcategoria delas).
+ *
+ * ⚠️ Relato do Fabricio (24/12/2026): o aporte passou a sair como
+ * transferência (não infla a despesa do mês, igual ao resgate). Sem isto, ele
+ * SUMIRIA do pote de guardar, que lia só `por_categoria` do resumo. Os aportes
+ * vindos do banco (aplicação RDB, poupança) já eram transferência e nunca
+ * entravam no pote: passam a entrar.
+ * Só essas categorias: o pote "recebe o resto" não pode engolir Pix pra si
+ * mesmo nem pagamento de fatura.
+ *
+ * @param {object[]} rows  linhas do mês { tipo, categoria, valor, transferencia, ignorar_em }
+ * @param {object[]} cats  [{ id, nome, parent_id }]
+ * @returns {{ categoria: string, total: number }[]}
+ */
+function aportesForaDoResumo(rows, cats) {
+  const alvo = new Set(CATEGORIAS_APORTE.map(limpaCat));
+  const porId = new Map((cats || []).map((c) => [c.id, c]));
+  for (const c of cats || []) {
+    const mae = c.parent_id ? porId.get(c.parent_id) : null;
+    if (mae && alvo.has(limpaCat(mae.nome))) alvo.add(limpaCat(c.nome));
+  }
+  const soma = new Map();
+  for (const r of rows || []) {
+    if (!r || r.tipo !== 'Gasto' || r.transferencia !== true || r.ignorar_em) continue;
+    const nome = String(r.categoria || '');
+    if (!alvo.has(limpaCat(nome))) continue;
+    soma.set(nome, (soma.get(nome) || 0) + (Number(r.valor) || 0));
+  }
+  return [...soma.entries()].map(([categoria, total]) => ({ categoria, total: cent(total) }));
+}
+
+async function lerAportesDoMes(supabase, grupoId, mes) {
+  const [y, m] = mes.split('-').map(Number);
+  const prox = m === 12 ? `${y + 1}-01-01` : `${y}-${String(m + 1).padStart(2, '0')}-01`;
+  let q = supabase.from('transacoes')
+    .select('tipo, categoria, valor, transferencia, ignorar_em')
+    .eq('grupo_id', grupoId).eq('tipo', 'Gasto').eq('transferencia', true)
+    .gte('data', `${mes}-01`).lt('data', prox);
+  q = await require('./arquivadas').filtrar(q, {});
+  const { data, error } = await q;
+  // Tolerante: falhar aqui não pode derrubar a divisão inteira — o pote de
+  // guardar só fica sem os aportes, como era antes.
+  if (error) { console.warn('[divisão] aportes do mês:', error.message); return []; }
+  return data || [];
+}
+
 async function divisaoDoMes(grupoId, mes) {
   const supabase = require('../db/supabase');
   const { calcularResumo } = require('./resumoTransacoes');
@@ -259,17 +310,19 @@ async function divisaoDoMes(grupoId, mes) {
   if (!lido.data) return { data: null };
   const plano = lido.data;
 
-  const [resumo, falta, cats] = await Promise.all([
+  const [resumo, falta, cats, aportes] = await Promise.all([
     calcularResumo({ grupoId, mes }),
     plano.base === 'fixa' ? { aReceber: 0, aproximado: false } : aReceberNoMes(grupoId, mes),
     supabase.from('categorias').select('id, nome, parent_id').eq('grupo_id', grupoId),
+    lerAportesDoMes(supabase, grupoId, mes),
   ]);
   if (cats.error) return { error: cats.error };
   return {
     data: montarDivisao({
       plano: { ...plano, potes: Array.isArray(plano.potes) ? plano.potes : [] },
       renda: { receitas: resumo?.receitas || 0, aReceber: falta.aReceber, aproximado: falta.aproximado },
-      gastos: resumo?.por_categoria || [],
+      // Linhas disjuntas: o resumo só tem as que NÃO são transferência.
+      gastos: [...(resumo?.por_categoria || []), ...aportesForaDoResumo(aportes, cats.data || [])],
       cats: cats.data || [],
     }),
   };
@@ -333,4 +386,5 @@ async function verificarPotes({ grupoId, phone, mesRef, moeda, avisarGrupo, temp
 module.exports = {
   limparPlano, valorPlanejado, distribuirGastos, montarDivisao, nivelParaAvisar,
   lerPlano, aReceberNoMes, divisaoDoMes, verificarPotes, esquecerCache, MAX_POTES, NIVEIS_ALERTA,
+  aportesForaDoResumo, CATEGORIAS_APORTE,
 };

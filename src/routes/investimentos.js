@@ -491,6 +491,7 @@ router.post('/', auth, exigirPlano('kit', 'premium', 'platinum'), exigirPermissa
           grupoId, walletId: walletOrigem, valor: aporte,
           categoria: 'Investimentos', observacao: `Aporte: ${nome}`,
           userId: req.userId, data: dataSaida.dia || undefined,
+          movimentacao: true, // aporte não é gasto (ver debitoEhTransferencia)
         });
       } catch (e) { debito = { erro: e.message }; }
     }
@@ -699,6 +700,7 @@ router.post('/aportes', auth, exigirPlano('kit', 'premium', 'platinum'), exigirP
           grupoId, walletId: req.body.wallet_id, valor: parseFloat(valor),
           categoria: 'Investimentos', observacao: `Aporte: ${nomeInv || descricao || 'investimento'}`,
           userId: req.userId, data: quando.dia || undefined,
+          movimentacao: true, // aporte não é gasto (ver debitoEhTransferencia)
         });
       } catch (e) { debito = { erro: e.message }; }
     }
