@@ -5,7 +5,7 @@ const auth     = require('../middlewares/auth');
 const { enviarTexto, enviarImagem } = require('../services/mensageiro');
 const { provedor, enviarProativoDetalhado } = require('../services/proativo');
 const whatsapp = require('../services/whatsapp');
-const { salvarAnexo, assinarLista } = require('../services/bugAnexo');
+const { salvarAnexo, assinarLista, apagarAnexos } = require('../services/bugAnexo');
 
 // WhatsApp que recebe os relatos (configurável; fallback = suporte da Sora).
 const SUPORTE_PHONE = (process.env.SUPORTE_PHONE || '5532999167475').replace(/\D/g, '');
@@ -323,6 +323,53 @@ router.post('/:id/mensagens', auth, async (req, res) => {
   } catch (e) {
     console.error('[/api/bug/:id/mensagens POST]', e.message);
     res.status(500).json({ erro: 'Não consegui enviar sua mensagem.' });
+  }
+});
+
+/**
+ * O próprio cliente exclui o chamado (pedido do Antonio, 24/12/2026: "fui
+ * precipitado, falta um botão pra excluir").
+ *
+ * ⚠️ É o MESMO "Encerrar" do admin (status resolvido, conversa e prints
+ * apagados) + o chamado deixa de ser do usuário (`user_id` nulo), e por isso
+ * some da lista dele. O RELATO DE ABERTURA FICA no histórico do suporte, como
+ * no Encerrar: é o que sustenta os contadores e o "o que já foi pedido". Sem
+ * migration de propósito — `user_id` já aceita nulo (043, `on delete set null`)
+ * e o painel admin não usa essa coluna.
+ */
+router.delete('/:id', auth, async (req, res) => {
+  try {
+    const user_id = req.authUser?.id;
+    const { id } = req.params;
+    if (!user_id) return res.status(401).json({ erro: 'Entre na sua conta de novo.' });
+
+    // ⚠️ ANTI-IDOR: só exclui chamado DESTE usuário.
+    const { data: rel, error: eLer } = await supabase.from('bug_reports')
+      .select('id, user_id').eq('id', id).maybeSingle();
+    if (eLer) {
+      console.error('[/api/bug DELETE] leitura:', eLer.message);
+      return res.status(500).json({ erro: 'Não consegui excluir o chamado.' });
+    }
+    if (!rel || rel.user_id !== user_id) return res.status(404).json({ erro: 'Chamado não encontrado.' });
+
+    const { error } = await supabase.from('bug_reports')
+      .update({ status: 'resolvido', user_id: null, imagem_path: null })
+      .eq('id', id).eq('user_id', user_id);
+    if (error) {
+      console.error('[/api/bug DELETE] update:', error.message);
+      return res.status(500).json({ erro: 'Não consegui excluir o chamado.' });
+    }
+
+    // Limpeza igual à do Encerrar. Falhar aqui não desfaz a exclusão: o
+    // chamado já saiu da lista do cliente; sobra só o que o admin apagaria.
+    const { error: eMsg } = await supabase.from('bug_mensagens').delete().eq('bug_id', id);
+    if (eMsg) console.warn('[/api/bug DELETE] conversa:', eMsg.message);
+    await apagarAnexos(id);
+
+    res.json({ ok: true });
+  } catch (e) {
+    console.error('[/api/bug DELETE]', e.message);
+    res.status(500).json({ erro: 'Não consegui excluir o chamado.' });
   }
 });
 
