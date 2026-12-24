@@ -9,8 +9,9 @@
 //   · cada ocorrência é um lançamento EM ABERTO comum (a receber / a pagar),
 //     com o mesmo `serie_id`. Nada de tabela paralela: baixa, DRE, agenda e o
 //     espelho do banco já sabem lidar com conta em aberto.
-//   · o servidor gera as próximas até um HORIZONTE (não "pra sempre"): é a
-//     projeção que a pessoa usa, e o job diário mantém o horizonte andando.
+//   · SEM fim, o servidor gera as próximas até um HORIZONTE (não "pra
+//     sempre"): é a projeção que a pessoa usa, e o job diário mantém o
+//     horizonte andando. COM fim ("até quando"), gera tudo até o fim.
 //   · a baixa automática do espelho do banco (mesmo valor, até 6 dias do
 //     vencimento, a mais antiga primeiro) fecha o ciclo sozinha.
 //
@@ -23,8 +24,15 @@
 
 const RECORRENCIAS = ['semanal', 'mensal', 'anual'];
 
-/** Até quantos dias à frente a série fica gerada. */
+/** Até quantos dias à frente a série SEM FIM fica gerada. */
 const HORIZONTE_DIAS = { semanal: 91, mensal: 186, anual: 400 };
+
+/** Série COM FIM ("até quando" preenchido) é gerada INTEIRA até o fim — é uma
+ *  venda parcelada ou um contrato fechado, o total já é conhecido.
+ *  ⚠️ Relato do Jackson (24/12/2026): venda parcelada até dez/2027 mostrava só
+ *  7 ("até 25/06"), porque o fim era cortado pelo horizonte de 6 meses e o
+ *  resto só aparecia um mês por vez. Teto de 5 anos contra data digitada errada. */
+const TETO_COM_FIM_DIAS = 1830;
 
 /** Quanto pra TRÁS a geração alcança. Cobre dias em que o job não rodou, mas
  *  série esquecida há meses não vira uma enxurrada de "atrasadas" de mentira. */
@@ -79,8 +87,9 @@ function planejarSerie(linhas, hoje) {
   if (modelo.recorrente === false || !RECORRENCIAS.includes(rec)) return [];
 
   const ultima = quando(modelo);
-  const limite = [somaDias(hoje, HORIZONTE_DIAS[rec]), modelo.serie_ate ? dia(modelo.serie_ate) : null]
-    .filter(Boolean).sort()[0];
+  const limite = modelo.serie_ate
+    ? [dia(modelo.serie_ate), somaDias(hoje, TETO_COM_FIM_DIAS)].sort()[0]
+    : somaDias(hoje, HORIZONTE_DIAS[rec]);
 
   const piso = somaDias(hoje, -DIAS_PASSADO);
   const ancora = quando(primeira);
@@ -147,4 +156,4 @@ async function estenderSeries({ supabase = require('../db/supabase'), hoje = hoj
   return { series: porSerie.size, criadas };
 }
 
-module.exports = { RECORRENCIAS, HORIZONTE_DIAS, ocorrencia, planejarSerie, gerarSerie, estenderSeries, quando };
+module.exports = { RECORRENCIAS, HORIZONTE_DIAS, TETO_COM_FIM_DIAS, ocorrencia, planejarSerie, gerarSerie, estenderSeries, quando };

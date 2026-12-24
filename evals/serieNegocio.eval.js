@@ -63,6 +63,17 @@ console.log('§3 fim da série');
   const r = planejarSerie([L({ serie_ate: '2026-11-20' })], '2026-10-30');
   eq(datas(r), ['2026-11-06', '2026-11-13', '2026-11-20'], '§3 para no "repetir até" (inclusive)');
   eq(planejarSerie([L({ serie_ate: '2026-10-30' })], '2026-10-30').length, 0, '§3 fim no próprio dia: nada mais');
+  // Relato do Jackson (24/12/2026): parcelas mensais com fim em ~1 ano saíam
+  // só até ~6 meses. Com fim, a série sai INTEIRA de uma vez.
+  const jack = planejarSerie([L({ recorrencia: 'mensal', vencimento: '2026-12-25', data: '2026-12-25', serie_ate: '2027-10-25' })], '2026-12-24');
+  eq(jack.length, 10, '§3 mensal com fim: gera todas (11 contando a 1ª), não só 6 meses');
+  eq(jack[jack.length - 1].vencimento, '2027-10-25', '§3 a última cai no fim');
+  const sem = planejarSerie([L({ recorrencia: 'mensal', vencimento: '2026-12-25', data: '2026-12-25' })], '2026-12-24');
+  eq(sem[sem.length - 1].vencimento, '2027-06-25', '§3 sem fim continua com o horizonte de ~6 meses');
+  eq(planejarSerie([L({ serie_ate: '2027-04-30' })], '2026-10-30').length, 26, '§3 semanal com fim além de 13 semanas: gera até o fim');
+  // Data digitada errada (ano 2099) não vira milhares de linhas.
+  const longe = planejarSerie([L({ recorrencia: 'mensal', serie_ate: '2099-01-01' })], '2026-10-30');
+  ok(longe.length > 0 && longe.length <= 60 && longe.every((x) => x.vencimento <= '2031-11-04'), '§3 fim absurdo: teto de 5 anos e de 60 por passada');
 }
 console.log('  ok');
 
