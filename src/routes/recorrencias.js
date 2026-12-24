@@ -78,7 +78,9 @@ router.get('/:phone', auth, async (req, res) => {
     // Tolerante às migrations 066 (valor_variavel) e 112 (modo/lembrete):
     // tenta com tudo e vai tirando o que o banco ainda não tem.
     const c157 = 'frequencia, dia_semana, intervalo_dias, mes_vencimento, repeticoes, data_inicio, data_fim, lembrete_dias';
-    let { data, error } = await listar(`${cols}, valor_variavel, modo_lancamento, lembrete, ${c157}`);
+    // Conta fixa de aporte (245) primeiro; sem a migration cai na lista de antes.
+    let { data, error } = await listar(`${cols}, valor_variavel, modo_lancamento, lembrete, ${c157}, aporte_destino_tipo, aporte_destino_id`);
+    if (error) ({ data, error } = await listar(`${cols}, valor_variavel, modo_lancamento, lembrete, ${c157}`));
     if (error) ({ data, error } = await listar(`${cols}, valor_variavel, modo_lancamento, lembrete`));
     if (error) ({ data, error } = await listar(`${cols}, valor_variavel`));
     if (error) ({ data, error } = await listar(cols));
@@ -111,6 +113,8 @@ router.get('/:phone', auth, async (req, res) => {
       repeticoes:     r.repeticoes ?? null,
       data_fim:       r.data_fim ?? null,
       lembrete_dias:  r.lembrete_dias ?? 0,
+      aporte_destino_tipo: r.aporte_destino_tipo ?? null,
+      aporte_destino_id:   r.aporte_destino_id ?? null,
     })));
   } catch (err) { res.status(500).json({ erro: err.message }); }
 });
@@ -125,7 +129,12 @@ router.post('/', auth, exigirPermissao('admin', 'escrita'), async (req, res) => 
       intervalo_dias, data_inicio,
     } = req.body;
     const { criarRecorrencia } = require('../services/recorrencias');
+    // Conta fixa de aporte (245): destino validado antes de gravar qualquer coisa.
+    const { validarDestinoDoPedido } = require('../services/aporteContaFixa');
+    const dest = await validarDestinoDoPedido(req.grupoId, req.body, { tipo: tipo === 'Recebimento' ? 'Recebimento' : 'Gasto', carteira });
+    if (dest.erro) return res.status(400).json({ erro: dest.erro });
     const row = await criarRecorrencia({
+      aporte: dest.campos,
       grupoId:   req.grupoId,
       criadoPor: req.authUser?.id || req.userId || null,
       tipo, categoria, valor, dia_vencimento, descricao, carteira, valor_variavel,
@@ -136,6 +145,7 @@ router.post('/', auth, exigirPermissao('admin', 'escrita'), async (req, res) => 
     res.json(row);
   } catch (err) {
     if (err.codigo === 'migration_242') return res.status(409).json({ erro: 'A opção "a cada X dias" ainda está sendo liberada. Tente de novo em alguns minutos.', codigo: 'migration_242' });
+    if (err.codigo === 'migration_245') return res.status(409).json({ erro: 'O aporte pela conta fixa ainda está sendo liberado. Tente de novo em alguns minutos.', codigo: 'migration_245' });
     res.status(err.status || 500).json({ erro: err.message });
   }
 });
@@ -284,7 +294,33 @@ router.put('/:id', auth, exigirPermissao('admin', 'escrita'), async (req, res) =
       const { categoriaValida } = require('../services/recorrencias');
       patch.categoria = await categoriaValida(req.grupoId, categoria || 'Outros');
     }
+    // Conta fixa de aporte (245). Gravado À PARTE, depois do resto: as quedas de
+    // camada abaixo descartariam o destino em silêncio. Mudar/tirar o destino
+    // vale das próximas vezes em diante (o que já somou fica).
+    let campoAporte = null;
+    if (req.body.aporte_destino_tipo !== undefined || req.body.aporte_destino_id !== undefined) {
+      const { data: atualRec } = await supabase.from('recorrencias').select('tipo, carteira')
+        .eq('id', req.params.id).eq('grupo_id', req.grupoId).maybeSingle();
+      if (!atualRec) return res.status(404).json({ erro: 'conta fixa nao encontrada' });
+      const { validarDestinoDoPedido } = require('../services/aporteContaFixa');
+      const dest = await validarDestinoDoPedido(req.grupoId, req.body, {
+        tipo: atualRec.tipo, carteira: carteira !== undefined ? (carteira || 'Dinheiro') : atualRec.carteira,
+      });
+      if (dest.erro) return res.status(400).json({ erro: dest.erro });
+      campoAporte = dest.campos;
+    }
+    const salvarAporte = async () => {
+      if (!campoAporte) return null;
+      const { error: eAp } = await supabase.from('recorrencias').update(campoAporte)
+        .eq('id', req.params.id).eq('grupo_id', req.grupoId);
+      if (eAp) console.error('[recorrencias PUT] aporte não salvo:', eAp.message);
+      // Tirar um aporte que não existe (sem a 245) não é erro: nada a tirar.
+      if (eAp && !campoAporte.aporte_destino_id) return null;
+      return eAp;
+    };
+
     if (!Object.keys(patch).length && !Object.keys(patch112).length && !Object.keys(patch157).length) {
+      if (await salvarAporte()) return res.status(409).json({ erro: 'O aporte pela conta fixa ainda está sendo liberado. Tente de novo em alguns minutos.', codigo: 'migration_245' });
       return res.json({ ok: true });
     }
 
@@ -308,6 +344,7 @@ router.put('/:id', auth, exigirPermissao('admin', 'escrita'), async (req, res) =
       ({ data, error } = await salvar(patch));
     }
     if (error) throw error;
+    if (await salvarAporte()) return res.status(409).json({ erro: 'A conta fixa foi salva, mas o aporte ainda está sendo liberado. Tente de novo em alguns minutos.', codigo: 'migration_245' });
 
     // Propaga a categoria nova pro lançamento deste mês. O cron nomeia a
     // transação como '[Recorrente] X' (fixo) ou '[Previsto] X' (variável), e o

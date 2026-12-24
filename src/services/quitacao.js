@@ -36,7 +36,8 @@ const mesmoNome = (a, b) => String(a || '').toLowerCase() === String(b || '').to
 
 /** A linha mexe no saldo? Mesmo `especial` do PUT (transferência e fatura não). */
 function mexeNoSaldo(t) {
-  return !(t.transferencia === true || ehPagamentoFatura(t.categoria) || t.categoria === 'Transferências');
+  // Aporte de conta fixa (245): marcado só pra sair dos gastos; mexe no saldo.
+  return !((t.transferencia === true && t.aporte_fixo !== true) || ehPagamentoFatura(t.categoria) || t.categoria === 'Transferências');
 }
 
 /**

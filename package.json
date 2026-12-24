@@ -62,6 +62,7 @@
     "eval:resgate-meta": "node evals/resgateMetaRota.eval.js",
     "eval:categoria-divida": "node evals/categoriaDivida.eval.js",
     "eval:aporte": "node evals/aporteInvestimento.eval.js",
+    "eval:aporte-conta-fixa": "node evals/aporteContaFixa.eval.js",
     "agentes:preview": "node scripts/preview-agentes.js",
     "eval:reconciliar-parcelas": "node evals/reconciliarParcelas.eval.js",
     "eval:pago-competencia": "node evals/pagoPorCompetencia.eval.js",

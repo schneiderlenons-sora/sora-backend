@@ -178,6 +178,11 @@ router.post('/quitar', auth, exigirPermissao('admin', 'escrita'), async (req, re
     // `sem_conta`: registra o pagamento sem descontar de conta nenhuma (quem
     // não tem Open Finance e pagou por fora). Ver services/quitacao.js.
     const r = await quitarOcorrencia({ grupoId, userId, rec, competencia, data, valor, carteira_nome, transacao_id, sem_conta: sem_conta === true, conferir: conferir === true, ocorrencia });
+    // Conta fixa de aporte (245): a vez paga soma no investimento/meta e sai
+    // dos gastos. Tolerante: a baixa já está feita.
+    if (r.status < 300 && rec.aporte_destino_id) {
+      await require('../services/aporteContaFixa').sincronizarRecorrencia(grupoId, rec.id);
+    }
     res.status(r.status).json(r.body);
   } catch (err) { res.status(500).json({ erro: err.message }); }
 });

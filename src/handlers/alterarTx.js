@@ -208,7 +208,12 @@ async function alterarTx({ phone, grupoId, data, resolverCarteiraReal }) {
   // certa e a pessoa vê a correção. O contrário (mexer no saldo e a linha não
   // gravar) deixaria o saldo errado sem nada que explique.
   try {
-    const { ajustes } = ajustesDeSaldo(tx, depois);
+    // Aporte de conta fixa (245): a marca de transferência é só pros
+    // relatórios; o saldo anda como num gasto comum.
+    const { ehAporteFixo } = require('../services/aporteContaFixa');
+    const ehAporte = await ehAporteFixo(tx);
+    const { ajustes } = ajustesDeSaldo(ehAporte ? { ...tx, aporte_fixo: true } : tx,
+      ehAporte ? { ...depois, aporte_fixo: true } : depois);
     for (const { nome, delta } of ajustes) {
       const { data: w } = await supabase.from('wallets')
         .select('id, saldo, of_conta_id').eq('grupo_id', grupoId).ilike('nome', nome).maybeSingle();
@@ -219,6 +224,8 @@ async function alterarTx({ phone, grupoId, data, resolverCarteiraReal }) {
   } catch (e) {
     console.warn('[alterarTx] ajuste de saldo falhou:', e.message);
   }
+  // Valor mudou numa conta fixa de aporte: o investimento/meta acompanha.
+  if (tx.recorrencia_id) await require('../services/aporteContaFixa').sincronizarTransacao(grupoId, tx.id);
 
   // ── 7. CONFIRMA DIZENDO O QUE MUDOU ───────────────────────────────────────
   //

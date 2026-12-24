@@ -33,7 +33,10 @@ function normNome(s) {
  */
 function especial(t) {
   if (!t) return true;
-  return t.transferencia === true
+  // ⚠️ APORTE DE CONTA FIXA (migration 245): marcado como transferência só
+  // pra sair dos gastos — debitou a conta como gasto comum. Quem chama põe
+  // `aporte_fixo: true` (services/aporteContaFixa.ehAporteFixo).
+  return (t.transferencia === true && t.aporte_fixo !== true)
       || ehPagamentoFatura(t.categoria)
       || t.categoria === 'Transferências';
 }

@@ -4,6 +4,7 @@ const router   = express.Router();
 const supabase = require('../db/supabase');
 // A conta do saldo ao editar uma transação — compartilhada com o WhatsApp.
 const { ajustesDeSaldo } = require('../services/alterarTransacao');
+const aporteFixo = require('../services/aporteContaFixa');
 const { travarSeMudouData, faltaColunaTravada, semTrava } = require('../services/dataTravada');
 const auth     = require('../middlewares/auth');
 const { exigirPermissao } = require('../middlewares/permissao');
@@ -1118,6 +1119,10 @@ router.put('/:id', auth, exigirPermissao('admin', 'escrita'), async (req, res) =
       // `eval:alterar-transacao` §1 compara o serviço, caso a caso, com a
       // versão que estava escrita aqui: regressão zero.
       if (transfConta.ehTransferenciaDeContas(antes)) await transfConta.aplicarNosSaldos(req.grupoId, antes, tx);
+      // Aporte de conta fixa (245): a marca de transferência é só pros
+      // relatórios — o saldo anda como num gasto comum ("Ainda não paguei"
+      // devolve o dinheiro à conta). Ver services/aporteContaFixa.js.
+      if (await aporteFixo.ehAporteFixo(antes)) { antes.aporte_fixo = true; tx.aporte_fixo = true; }
       const { ajustes } = ajustesDeSaldo(antes, tx);
       for (const { nome, delta } of ajustes) {
         const { data: w } = await supabase.from('wallets')
@@ -1136,6 +1141,10 @@ router.put('/:id', auth, exigirPermissao('admin', 'escrita'), async (req, res) =
         }
       }
     } catch (e) { console.warn('[transacoes PUT] reconcilia saldo falhou:', e.message); }
+
+    // Conta fixa de aporte (245): pago/valor/vínculo mudou → o investimento ou
+    // a meta acompanha. Tolerante: nunca derruba a edição já salva.
+    if (antes && (antes.recorrencia_id || tx.recorrencia_id)) await aporteFixo.sincronizarTransacao(req.grupoId, tx.id);
 
     // "Vale pra todas": a correção do usuário vira REGRA do estabelecimento
     // (migration 104) e é aplicada nas transações que já existem. Assim ele
@@ -1312,6 +1321,11 @@ router.delete('/:id', auth, exigirPermissao('admin', 'escrita'), async (req, res
       await supabase.from('transacoes').delete().eq('grupo_id', req.grupoId).eq('parcela_grupo', tx.parcela_grupo);
     } else {
       await supabase.from('transacoes').delete().eq('id', req.params.id).eq('grupo_id', req.grupoId);
+    }
+    // Lançamento de conta fixa de aporte apagado: o valor sai do investimento
+    // ou da meta (services/aporteContaFixa.js). O saldo já voltou acima.
+    for (const t of alvos) {
+      if (t.recorrencia_id && t.transferencia === true) await aporteFixo.sincronizarTransacao(req.grupoId, t.id);
     }
     res.json({ ok: true, excluidas: alvos.length });
   } catch (err) { res.status(500).json({ erro: err.message }); }

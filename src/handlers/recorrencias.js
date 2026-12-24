@@ -248,6 +248,8 @@ module.exports = async function handleRecorrencias(data, ctx) {
       const passoConf = camposConf.valor_moeda ?? camposConf.valor;
       await moverSaldo(wallet, passoConf * mult);
     }
+    // Conta fixa de aporte (245): pago agora → soma no investimento/meta.
+    if (alvo.recorrencia_id) await require('../services/aporteContaFixa').sincronizarTransacao(grupoId, alvo.id);
 
     const linhaConta = wallet
       ? ` · ${ehGasto ? 'debitado de' : 'creditado em'} *${alvo.carteira_nome}*`

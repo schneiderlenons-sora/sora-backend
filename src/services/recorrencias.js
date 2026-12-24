@@ -66,7 +66,7 @@ async function criarRecorrencia({
   grupoId, criadoPor, tipo, categoria, valor, dia_vencimento, descricao, carteira, valor_variavel,
   modo_lancamento, lembrete,
   frequencia, dia_semana, mes_vencimento, repeticoes, lembrete_dias,
-  intervalo_dias, data_inicio,
+  intervalo_dias, data_inicio, aporte,
 }) {
   const ehReceita = tipo === 'Recebimento';
   const desc = (descricao || '').toString().slice(0, 120);
@@ -159,7 +159,14 @@ async function criarRecorrencia({
   // em vez de o cadastro inteiro falhar.
   // ⚠️ A camada de MOEDA vem junto da 157, e a linha de baixo já é o retrocesso:
   // sem a migration 160 a conta fixa ainda é criada, só sem registrar a moeda.
-  let ins = await supabase.from('recorrencias').insert({ ...base, ...variavel, ...modo, ...extra157, ...extraMoeda, criado_por: criadoPor }).select().single();
+  // Conta fixa de aporte (245): já validada pela rota. ⚠️ NÃO cai de camada:
+  // as de baixo gravariam a conta sem o destino, e o aporte nunca somaria.
+  const extraAporte = aporte && aporte.aporte_destino_id ? aporte : {};
+  let ins = await supabase.from('recorrencias').insert({ ...base, ...variavel, ...modo, ...extra157, ...extraMoeda, ...extraAporte, criado_por: criadoPor }).select().single();
+  if (ins.error && extraAporte.aporte_destino_id) {
+    console.error('[recorrencias] insert com aporte falhou:', ins.error.message);
+    const e = new Error('migration_245'); e.status = 409; e.codigo = 'migration_245'; throw e;
+  }
   // ⚠️ As camadas de baixo NÃO têm frequência, data de início nem fim: cair
   // nelas grava uma conta mensal "desde sempre" sem ninguém saber. Medido em
   // nov/2026: 20 contas criadas depois da 157 saíram assim, causa não achada —

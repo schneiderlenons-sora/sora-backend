@@ -362,6 +362,19 @@ async function processarFaturas() {
 }
 
 // ─────────────────────────────────────────────────────────────────
+// JOB 1Z — Conta fixa de APORTE (migration 245): rede de segurança.
+// O cron, o "Paguei", o PUT e o zap sincronizam na hora; este pega o que
+// nenhum deles viu (cobrança do banco que assumiu a previsão, exclusão
+// pelo WhatsApp). Idempotente: rodar de novo não soma nada em dobro.
+// ─────────────────────────────────────────────────────────────────
+cron.schedule('20 * * * *', async () => {
+  try {
+    const r = await require('../services/aporteContaFixa').conferirTudo();
+    if (r && r.mexidos) console.log(`[JOB 1Z] aportes de conta fixa acertados: ${r.mexidos}`);
+  } catch (e) { console.error('[JOB 1Z] falhou:', e.message); }
+});
+
+// ─────────────────────────────────────────────────────────────────
 // JOB 1 — A cada hora: recorrências, lembretes, parcelas, fatura
 // ─────────────────────────────────────────────────────────────────
 cron.schedule('0 * * * *', async () => {
@@ -646,6 +659,11 @@ cron.schedule('0 * * * *', async () => {
         // a cada mês — o salário entraria como 11.000 em vez de 20.000.
         const passo = rec.valor_moeda ?? rec.valor;
         await supabase.from('wallets').update({ saldo: wallet.saldo + (passo * mult) }).eq('id', wallet.id);
+      }
+      // Conta fixa de aporte (245): o lançamento pago de hoje soma no
+      // investimento/meta e sai dos gastos. Tolerante (loga e segue).
+      if (rec.aporte_destino_id && !contaConectada) {
+        await require('../services/aporteContaFixa').sincronizarRecorrencia(rec.grupo_id, rec.id, 2);
       }
       const phone = await phoneDoUser(rec.criado_por, rec.grupo_id);
       if (phone && querLembrete && await avisosLigados(rec.criado_por)) {
