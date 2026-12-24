@@ -122,6 +122,7 @@ app.use('/api/biblia',       require('./routes/biblia'));
 app.use('/api/admin',        require('./routes/admin'));
 app.use('/api/user',         require('./routes/users'));
 app.use('/api/bug',          require('./routes/bug'));
+app.use('/api/videoaulas',   require('./routes/videoaulas'));
 app.use('/api/pluggy',       require('./routes/pluggy'));
 app.use('/api/webhooks/pluggy', require('./routes/webhookPluggy'));
 // Open Finance (Polp) — agregador-agnóstico. Guardado por env (503 até configurar).
