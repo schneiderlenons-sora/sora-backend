@@ -56,6 +56,27 @@ router.post('/', auth, exigirPermissao('admin', 'escrita'), async (req, res) => 
     if (error) {
       // Nome repetido no grupo: o texto diz o que fazer, não o jargão do banco.
       if (/duplicate key|unique/i.test(error.message || '')) {
+        // ⚠️ EXCLUIR NÃO APAGA: o DELETE só marca `ativa = false`, e o nome
+        // segue ocupado pelo unique(grupo_id, nome). Relato (Cesar, 25/12/2026):
+        // excluiu as categorias pra recriar e nenhuma criava — "já existe".
+        // Medido: 6.193 categorias excluídas em 173 grupos. Se a dona do nome
+        // está EXCLUÍDA, ela volta (mesmo id: transações e regras seguem
+        // ligadas) com o ícone, cor e tipo pedidos agora.
+        // A busca segue a MESMA chave do índice (migration 087):
+        // (grupo, pai, lower(btrim(nome))) — o nome só colide sob o mesmo pai.
+        const padrao = String(nome || '').trim().replace(/[\\%_]/g, (c) => `\\${c}`);
+        let q = supabase.from('categorias').select('id')
+          .eq('grupo_id', grupoId).eq('ativa', false).ilike('nome', padrao);
+        q = parent_id ? q.eq('parent_id', parent_id) : q.is('parent_id', null);
+        const { data: excluidas } = await q.limit(2);
+        const excluida = excluidas && excluidas.length === 1 ? excluidas[0] : null;
+        if (excluida) {
+          const { data: devolvida, error: eVolta } = await supabase.from('categorias')
+            .update({ ativa: true, icone: icone || '📦', cor: cor || '#808080', tipo: tipoNorm })
+            .eq('id', excluida.id).eq('grupo_id', grupoId).select().single();
+          if (!eVolta && devolvida) return res.json(devolvida);
+          console.error('[categorias] reativar falhou:', eVolta?.message);
+        }
         return res.status(409).json({ erro: `Já existe uma categoria chamada "${nome}".` });
       }
       return res.status(500).json({ erro: error.message });
@@ -143,7 +164,13 @@ router.post('/restaurar-padrao/:phone', auth, async (req, res) => {
     const grupoId = await getGrupoId(req);
     if (!grupoId) return res.status(404).json({ erro: 'Grupo ativo não encontrado para este telefone.' });
 
-    const { error: rpcErr } = await supabase.rpc('criar_categorias_padrao', { p_grupo_id: grupoId });
+    // Migration 246: a versão que também TRAZ DE VOLTA as padrão excluídas
+    // (relato do Cesar, 25/12/2026 — "já tentei restaurar, não resolve").
+    // Sem a 246 cai na de antes, que só cria as que faltam.
+    let { error: rpcErr } = await supabase.rpc('restaurar_categorias_padrao', { p_grupo_id: grupoId });
+    if (rpcErr && /restaurar_categorias_padrao|function|schema cache/i.test(rpcErr.message || '')) {
+      ({ error: rpcErr } = await supabase.rpc('criar_categorias_padrao', { p_grupo_id: grupoId }));
+    }
     if (rpcErr) return res.status(500).json({ erro: `Falha na função criar_categorias_padrao: ${rpcErr.message}` });
 
     const { data: categorias } = await supabase.from('categorias')
