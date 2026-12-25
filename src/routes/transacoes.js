@@ -637,7 +637,8 @@ router.post('/parcelado', auth, exigirPermissao('admin', 'escrita'), async (req,
     if (!(vp > 0)) return res.status(400).json({ erro: 'Valor da parcela inválido.' });
 
     // Parcelado é só em CARTÃO DE CRÉDITO.
-    const { data: wsGrupo } = await supabase.from('wallets').select('id, nome, tipo, saldo, moeda, of_conta_id').eq('grupo_id', grupoId);
+    const { data: wsGrupo } = await supabase.from('wallets')
+      .select('id, nome, tipo, saldo, moeda, of_conta_id, dia_fechamento, dia_vencimento, fechamento_dia_proxima').eq('grupo_id', grupoId);
     const card = (wsGrupo || []).find(w => normNome(w.nome) === normNome(carteira_nome) && w.tipo === 'Crédito');
     if (!card) return res.status(400).json({ erro: 'Compra parcelada só pode ser lançada em um cartão de crédito.' });
     // Cartão conectado: as parcelas chegam pelo banco (ver POST /).
@@ -682,8 +683,23 @@ router.post('/parcelado', auth, exigirPermissao('admin', 'escrita'), async (req,
       });
     }
 
-    const { data: inseridas, error } = await supabase.from('transacoes').insert(rows).select('id');
+    const { data: inseridas, error } = await supabase.from('transacoes').insert(rows).select('id, parcela_num');
     if (error) throw error;
+
+    // Parcela "já paga" em fatura que JÁ VENCEU: registra o pagamento dela
+    // nessa fatura, sem lançamento e sem mexer em saldo — senão a fatura fica
+    // "atrasada" e o WhatsApp avisa vencida (relato do Antonio, 25/12/2026).
+    // Ver services/parcelaPagaAoLancar.js. Nunca derruba a compra já gravada.
+    let faturasPagas = [];
+    try {
+      const porNum = new Map((inseridas || []).map((t) => [Number(t.parcela_num), t.id]));
+      const { faturas } = await require('../services/parcelaPagaAoLancar').registrarNoLancamento({
+        grupoId, userId, cartao: card,
+        parcelas: rows.map((r) => ({ ...r, id: porNum.get(r.parcela_num) })),
+        mesmaMoeda: !campoMoeda.moeda,
+      });
+      faturasPagas = faturas;
+    } catch (e) { console.warn('[parcelado] parcela paga ao lançar:', e.message); }
 
     // Simetria com o POST single: parcela PAGA desconta o saldo do cartão (as
     // futuras ficam pago=false e não mexem). O DELETE reverte por parcela paga.
@@ -696,7 +712,11 @@ router.post('/parcelado', auth, exigirPermissao('admin', 'escrita'), async (req,
     const divisaoResultado = inseridas?.[0]?.id
       ? await dividirDepoisDeCriar(grupoId, { ...rows[0], id: inseridas[0].id }, req.body?.divisao)
       : null;
-    res.json({ ok: true, parcela_grupo: grupoParcela, criadas: inseridas?.length || n, divisao_resultado: divisaoResultado || undefined });
+    res.json({
+      ok: true, parcela_grupo: grupoParcela, criadas: inseridas?.length || n,
+      faturas_pagas: faturasPagas.length ? faturasPagas : undefined,
+      divisao_resultado: divisaoResultado || undefined,
+    });
   } catch (err) { res.status(500).json({ erro: err.message }); }
 });
 
@@ -1145,6 +1165,10 @@ router.put('/:id', auth, exigirPermissao('admin', 'escrita'), async (req, res) =
     // Conta fixa de aporte (245): pago/valor/vínculo mudou → o investimento ou
     // a meta acompanha. Tolerante: nunca derruba a edição já salva.
     if (antes && (antes.recorrencia_id || tx.recorrencia_id)) await aporteFixo.sincronizarTransacao(req.grupoId, tx.id);
+
+    // Parcela marcada "já paga" ao lançar (247): o pagamento da fatura dela
+    // acompanha valor/data ou sai (deixou de ser paga, mudou de cartão).
+    if (tx && tx.parcela_grupo) await require('../services/parcelaPagaAoLancar').sincronizarParcela(req.grupoId, tx);
 
     // "Vale pra todas": a correção do usuário vira REGRA do estabelecimento
     // (migration 104) e é aplicada nas transações que já existem. Assim ele

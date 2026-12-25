@@ -34,10 +34,13 @@ function diasEntre(de, ate) {
  * Situação de UMA fatura, pra tela dizer a verdade em vez de "Em aberto".
  * @returns {'rolada'|'paga'|'atrasada'|'em_aberto'}
  */
-function situacaoDaFatura({ venc, hoje, restante, rolada = false, ehOF = false }) {
+function situacaoDaFatura({ venc, hoje, restante, rolada = false, ehOF = false, antesDoCartao = false }) {
   if (rolada) return 'rolada';
   if (!(Number(restante) > TOLERANCIA)) return 'paga';
-  if (!ehOF && venc && venc < hoje) return 'atrasada';
+  // `antesDoCartao`: a fatura terminou antes de o cartão existir na Sora —
+  // histórico lançado depois, não dívida deixada aqui (mesma parada de
+  // `faturasAtrasadas`). Em aberto, sim; atrasada, não.
+  if (!ehOF && !antesDoCartao && venc && venc < hoje) return 'atrasada';
   return 'em_aberto';
 }
 

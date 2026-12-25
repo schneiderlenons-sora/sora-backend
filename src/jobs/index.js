@@ -1973,7 +1973,7 @@ cron.schedule('0 9 * * *', async () => {
   let cartoes = [];
   try {
     const { data } = await supabase.from('wallets')
-      .select('id, nome, grupo_id, dia_fechamento, dia_vencimento, fechamento_dia_proxima, of_conta_id, moeda')
+      .select('id, nome, grupo_id, dia_fechamento, dia_vencimento, fechamento_dia_proxima, of_conta_id, moeda, created_at')
       .eq('tipo', 'Crédito').not('dia_vencimento', 'is', null).is('of_conta_id', null);
     cartoes = data || [];
   } catch (e) { console.warn('[fatura atrasada] leitura dos cartões', e.message); return; }
@@ -1990,6 +1990,13 @@ cron.schedule('0 9 * * *', async () => {
       // dispararia dezenas de WhatsApps de uma vez. O estoque antigo aparece
       // no painel como atrasada — o aviso é pra quem acabou de passar do dia.
       if (diasEntreAtraso(cicloVencido.venc, hojeStr) > DIAS_AVISO_ATRASO) continue;
+      // ⚠️ FATURA QUE TERMINOU ANTES DE O CARTÃO EXISTIR NA SORA não é atraso:
+      // é histórico que a pessoa lançou depois (relato do Antonio, 25/12/2026 —
+      // cadastrou o cartão em 24/12 e recebeu "fatura vencida" da de 23/12).
+      // A mesma parada de faturaAtrasada.faturasAtrasadas, que o painel usa.
+      const criadoEm = c.created_at
+        ? new Date(c.created_at).toLocaleDateString('sv-SE', { timeZone: 'America/Sao_Paulo' }) : null;
+      if (criadoEm && (cicloVencido.ultimo || cicloVencido.fim) < criadoEm) continue;
 
       // Já avisou (ou já foi passada pra frente)? Dedup pela unique.
       const { data: jaTem } = await supabase.from('fatura_rollover')

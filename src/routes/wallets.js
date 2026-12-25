@@ -561,16 +561,24 @@ router.get('/fatura/pagamentos/:phone', auth, async (req, res) => {
     const cartaoId = req.query.cartao_id;
     if (!cartaoId) return res.status(400).json({ erro: 'cartao_id obrigatório' });
 
-    let q = supabase.from('pagamentos_fatura')
-      .select('id, competencia, valor, data, transacao_id, created_at')
-      .eq('grupo_id', grupoId).eq('cartao_id', cartaoId)
-      .order('created_at', { ascending: false });
-    if (/^\d{4}-\d{2}$/.test(req.query.competencia || '')) {
-      q = q.eq('competencia', req.query.competencia);
+    const consulta = (cols) => {
+      let q = supabase.from('pagamentos_fatura')
+        .select(cols)
+        .eq('grupo_id', grupoId).eq('cartao_id', cartaoId)
+        .order('created_at', { ascending: false });
+      if (/^\d{4}-\d{2}$/.test(req.query.competencia || '')) {
+        q = q.eq('competencia', req.query.competencia);
+      }
+      return q;
+    };
+    // `parcela_tx_id` (247): pagamento que nasceu de parcela marcada "já paga"
+    // ao lançar a compra. Sem a 247, relê sem a coluna.
+    let { data, error } = await consulta('id, competencia, valor, data, transacao_id, created_at, parcela_tx_id');
+    if (error && /parcela_tx_id/i.test(error.message || '')) {
+      ({ data, error } = await consulta('id, competencia, valor, data, transacao_id, created_at'));
     }
     // ⚠️ Tolerante à migration 096: sem a tabela a tela só não mostra a lista,
     // em vez de quebrar o modal inteiro do cartão.
-    const { data, error } = await q;
     if (error) return res.json({ pagamentos: [] });
 
     // De qual conta saiu cada um — é o que a confirmação precisa dizer.
@@ -589,6 +597,7 @@ router.get('/fatura/pagamentos/:phone', auth, async (req, res) => {
         // pagamento externo) — a tela diz isso em vez de inventar uma conta.
         conta: p.transacao_id ? (porTx[p.transacao_id]?.carteira_nome ?? null) : null,
         transacao_existe: p.transacao_id ? !!porTx[p.transacao_id] : false,
+        da_parcela: !!p.parcela_tx_id,
       })),
     });
   } catch (err) { res.status(500).json({ erro: err.message }); }
@@ -722,9 +731,13 @@ router.get('/fatura/status/:phone', auth, async (req, res) => {
 
     // Situação pra tela não dizer "Em aberto" numa fatura que venceu — nem
     // "Atrasada" numa que a pessoa já passou pra frente.
+    const criadoEm = cartao.created_at
+      ? new Date(cartao.created_at).toLocaleDateString('sv-SE', { timeZone: 'America/Sao_Paulo' }) : null;
+    const fimDoCiclo = st.ciclo?.ultimo || st.ciclo?.fim;
     const situacao = situacaoDaFatura({
       venc: st.ciclo?.venc, hoje: hojeSP(), restante: vista.restante,
       rolada: !!rolagem, ehOF: !!cartao.of_conta_id || venceuComOBanco(cartao, st.ciclo?.venc),
+      antesDoCartao: !!(criadoEm && fimDoCiclo && fimDoCiclo < criadoEm),
     });
 
     // Parcelas que o banco já sabe que vão cair nesta fatura e que a Sora não

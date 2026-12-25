@@ -226,6 +226,8 @@ async function alterarTx({ phone, grupoId, data, resolverCarteiraReal }) {
   }
   // Valor mudou numa conta fixa de aporte: o investimento/meta acompanha.
   if (tx.recorrencia_id) await require('../services/aporteContaFixa').sincronizarTransacao(grupoId, tx.id);
+  // Parcela marcada "já paga" ao lançar (247): o pagamento da fatura acompanha.
+  if (txNova.parcela_grupo) await require('../services/parcelaPagaAoLancar').sincronizarParcela(grupoId, txNova);
 
   // ── 7. CONFIRMA DIZENDO O QUE MUDOU ───────────────────────────────────────
   //
