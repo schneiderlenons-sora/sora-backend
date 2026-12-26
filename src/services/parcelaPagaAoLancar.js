@@ -124,7 +124,7 @@ async function sincronizarParcela(grupoId, tx, { supabase = require('../db/supab
     const existente = existentes[0];
 
     const { data: cartoes } = await supabase.from('wallets')
-      .select('id, nome, tipo, moeda, of_conta_id, dia_fechamento, dia_vencimento, fechamento_dia_proxima')
+      .select('id, nome, tipo, moeda, of_conta_id, dia_fechamento, dia_vencimento, ciclos_anteriores, fechamento_dia_proxima')
       .eq('grupo_id', grupoId).eq('tipo', 'Crédito');
     const cartao = (cartoes || []).find((w) => norm(w.nome) === norm(tx.carteira_nome)) || null;
     // A parcela foi gravada na moeda do cartão; cartão fora da base nunca

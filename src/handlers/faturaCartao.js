@@ -69,7 +69,7 @@ module.exports = async function handleFaturaCartao(data, ctx) {
   }
 
   const { data: cartoes } = await supabase.from('wallets')
-    .select('id, nome, tipo, moeda, limite, dia_fechamento, dia_vencimento, fechamento_dia_proxima, saldo, of_conta_id, of_limite_usado')
+    .select('id, nome, tipo, moeda, limite, dia_fechamento, dia_vencimento, ciclos_anteriores, fechamento_dia_proxima, saldo, of_conta_id, of_limite_usado')
     .eq('grupo_id', grupoId).eq('tipo', 'Crédito').order('nome');
 
   if (!cartoes?.length && !contas.length) {

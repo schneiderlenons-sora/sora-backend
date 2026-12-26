@@ -508,7 +508,7 @@ router.post('/fatura/pagar', auth, exigirPermissao('admin', 'escrita'), async (r
     if (!itens.length) return res.status(400).json({ erro: 'Escolha a conta e o valor do pagamento.' });
 
     const { data: cartao } = await supabase.from('wallets')
-      .select('id, nome, dia_fechamento, dia_vencimento, fechamento_dia_proxima, moeda, of_conta_id').eq('id', cartao_id).eq('grupo_id', grupoId).maybeSingle();
+      .select('id, nome, dia_fechamento, dia_vencimento, ciclos_anteriores, fechamento_dia_proxima, moeda, of_conta_id').eq('id', cartao_id).eq('grupo_id', grupoId).maybeSingle();
 
     // ⚠️ CARTÃO EM OUTRA MOEDA QUE A DO GRUPO (migration 168) não aceita
     // pagamento manual — ver moeda.cartaoForaDaBase. Recusa ANTES de debitar
@@ -868,7 +868,7 @@ router.post('/fatura/rolar', auth, exigirPermissao('admin', 'escrita'), async (r
     // ⚠️ ESCOPO PELO GRUPO na própria consulta: o id da URL sozinho deixaria
     // rolar fatura de cartão alheio.
     const { data: cartao } = await supabase.from('wallets')
-      .select('id, nome, of_conta_id, dia_fechamento, dia_vencimento, fechamento_dia_proxima')
+      .select('id, nome, of_conta_id, dia_fechamento, dia_vencimento, ciclos_anteriores, fechamento_dia_proxima')
       .eq('id', cartao_id).eq('grupo_id', grupoId).maybeSingle();
     if (!cartao) return res.status(404).json({ erro: 'Cartão não encontrado.' });
 

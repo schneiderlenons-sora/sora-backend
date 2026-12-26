@@ -320,7 +320,7 @@ async function buscarAnalise(grupoId, { dias = 90, cartaoId = null } = {}) {
 
   if (cartaoId) {
     const { data: w } = await supabase.from('wallets')
-      .select('id, nome, dia_fechamento, dia_vencimento, of_conta_id, fechamento_dia_proxima')
+      .select('id, nome, dia_fechamento, dia_vencimento, ciclos_anteriores, of_conta_id, fechamento_dia_proxima')
       .eq('id', cartaoId).eq('grupo_id', grupoId).maybeSingle();
 
     if (w && w.dia_fechamento) {

@@ -248,7 +248,7 @@ router.get('/pagamentos-fatura-sugeridos/:phone', auth, async (req, res) => {
     const grupoId = user.grupo_ativo;
     const P = require('../services/pagamentoFaturaConta');
     const { data: wallets } = await supabase.from('wallets')
-      .select('id, grupo_id, nome, tipo, saldo, of_conta_id, dia_fechamento, dia_vencimento, fechamento_dia_proxima, of_limite_usado, moeda')
+      .select('id, grupo_id, nome, tipo, saldo, of_conta_id, dia_fechamento, dia_vencimento, ciclos_anteriores, fechamento_dia_proxima, of_limite_usado, moeda')
       .eq('grupo_id', grupoId);
     const faturas = await faturasFechadasAbertas(grupoId, wallets);
     if (!faturas.length) return res.json({ pares: [] });
@@ -305,7 +305,7 @@ router.post('/vincular-pagamento-fatura', auth, exigirPermissao('admin', 'escrit
     }
 
     const { data: wallets } = await supabase.from('wallets')
-      .select('id, grupo_id, nome, tipo, saldo, of_conta_id, dia_fechamento, dia_vencimento, fechamento_dia_proxima, of_limite_usado, moeda')
+      .select('id, grupo_id, nome, tipo, saldo, of_conta_id, dia_fechamento, dia_vencimento, ciclos_anteriores, fechamento_dia_proxima, of_limite_usado, moeda')
       .eq('grupo_id', req.grupoId);
     const P = require('../services/pagamentoFaturaConta');
     if (!P.saidasDeConta([tx], wallets || []).length) {
@@ -641,7 +641,7 @@ router.post('/parcelado', auth, exigirPermissao('admin', 'escrita'), async (req,
 
     // Parcelado é só em CARTÃO DE CRÉDITO.
     const { data: wsGrupo } = await supabase.from('wallets')
-      .select('id, nome, tipo, saldo, moeda, of_conta_id, dia_fechamento, dia_vencimento, fechamento_dia_proxima').eq('grupo_id', grupoId);
+      .select('id, nome, tipo, saldo, moeda, of_conta_id, dia_fechamento, dia_vencimento, ciclos_anteriores, fechamento_dia_proxima').eq('grupo_id', grupoId);
     const card = (wsGrupo || []).find(w => normNome(w.nome) === normNome(carteira_nome) && w.tipo === 'Crédito');
     if (!card) return res.status(400).json({ erro: 'Compra parcelada só pode ser lançada em um cartão de crédito.' });
     // Cartão conectado: as parcelas chegam pelo banco (ver POST /).
