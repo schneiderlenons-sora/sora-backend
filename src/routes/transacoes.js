@@ -423,7 +423,10 @@ router.get('/:phone', auth, async (req, res) => {
       data = r.data; count = r.count;
     }
     // Alias wallet_nome → o frontend lê esse campo; no banco a coluna é carteira_nome
-    const transacoes = (data || []).map(t => ({ ...t, wallet_nome: t.carteira_nome }));
+    // + `data_compra` nas parcelas 2+ (Arisson): a tela mostra quando a compra
+    // foi feita; a `data` (cobrança) continua decidindo a fatura.
+    const transacoes = await require('../services/dataDaCompra')
+      .comDataDaCompra(supabase, grupoId, (data || []).map(t => ({ ...t, wallet_nome: t.carteira_nome })));
     res.json({ transacoes, total: count || 0 });
   } catch (err) {
     res.status(500).json({ erro: err.message });
