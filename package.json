@@ -9,6 +9,7 @@
     "dev": "nodemon src/app.js",
     "eval": "node evals/interpretador.eval.js",
     "eval:ciclo": "node evals/cicloFatura.eval.js",
+    "eval:ciclo-historico": "node evals/cicloHistorico.eval.js",
     "eval:crons-ativos": "node evals/cronsAtivos.eval.js",
     "eval:em-paralelo": "node evals/emParalelo.eval.js",
     "eval:celcoin": "node evals/celcoinSync.eval.js",

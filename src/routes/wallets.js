@@ -10,7 +10,7 @@ const { situacaoDaFatura } = require('../services/faturaAtrasada');
 const { venceuComOBanco } = require('../services/soltarCarteira');
 const { podeDesfazer, planoDeDesfazer } = require('../services/desfazerPagamentoFatura');
 const { moverSaldo } = require('../services/saldoCarteira');
-const { competenciaAtual, cicloPorCompetencia, competenciaVizinha, hojeSP } = require('../services/cicloFatura');
+const { competenciaAtual, cicloPorCompetencia, competenciaVizinha, hojeSP, historicoAoTrocar, regimesDo } = require('../services/cicloFatura');
 const { valorExibido } = require('../services/faturaVista');
 const { marcarDaEmpresa } = require('../services/contaDaEmpresa');
 const { contaComEsseNome, avisoNomeEmUso } = require('../services/nomeConta');
@@ -332,6 +332,30 @@ router.put('/:id', auth, exigirPermissao('admin', 'escrita'), async (req, res) =
     // Data corrigida à mão vira a palavra final pro sync do OF (migration 114).
     if (dia_fechamento !== undefined || dia_vencimento !== undefined) {
       patch.datas_manuais = !!(dia_fechamento || dia_vencimento);
+    }
+    // Trocar os dias NÃO mexe nas faturas que já fecharam (Arisson, dez/2026;
+    // migration 250): guarda os dias antigos e até qual fechamento valeram — a
+    // conta está em services/cicloFatura.js. Só em cartão MANUAL (no Open
+    // Finance os dias e as faturas vêm do banco) e só com a coluna no banco
+    // (`select('*')` acima traz a chave quando a 250 rodou).
+    if ((dia_fechamento !== undefined || dia_vencimento !== undefined)
+        && atual.tipo === 'Crédito' && !atual.of_conta_id
+        && Object.prototype.hasOwnProperty.call(atual, 'ciclos_anteriores')) {
+      const hist = historicoAoTrocar(atual,
+        { dia_fechamento: patch.dia_fechamento, dia_vencimento: patch.dia_vencimento }, hojeSP());
+      if (hist) {
+        // Cartão sem compra nas faturas que já fecharam (ex.: acabou de ser
+        // criado com o dia errado): não há passado a guardar, vale o dia novo.
+        let guardar = !!regimesDo(atual);
+        if (!guardar) {
+          const { data: antiga, error: eAnt } = await supabase.from('transacoes')
+            .select('id').eq('grupo_id', grupoId).eq('carteira_nome', atual.nome)
+            .lte('data', hist[hist.length - 1].ate).limit(1);
+          // Falha na leitura: guarda (proteger o passado é o lado seguro).
+          guardar = !!eAnt || !!(antiga && antiga.length);
+        }
+        if (guardar) patch.ciclos_anteriores = hist;
+      }
     }
     // Moeda da conta (migration 144).
     //

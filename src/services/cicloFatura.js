@@ -137,6 +137,127 @@ function cicloMesCalendario(ym0, diaVencimento) {
   };
 }
 
+// ── TROCA DE DIAS SEM MEXER NO PASSADO (Arisson, dez/2026; migration 250) ────
+//
+// "Quando muda a data de fechamento e vencimento bagunça todas as faturas pra
+// trás." Antes, TODA fatura era calculada com os dias de hoje do cartão: trocar
+// o fechamento de 25 pra 29 movia as compras de 26 a 29 de cada mês antigo pra
+// outra fatura — totais e faturas pagas do passado mudavam.
+//
+// `cartao.ciclos_anteriores` = [{ ate, fechamento, vencimento }]: os dias que
+// valeram até o fechamento `ate` (inclusive). Faturas que fecharam até ali usam
+// esses dias; depois, os do cartão. A fatura que ABRIU depois de `ate` vai do
+// dia seguinte a ele até o 1º fechamento novo — mais longa ou mais curta, como
+// no banco.
+//
+// ⚠️ COMPETÊNCIA É ÚNICA. Se o 1º fechamento novo vencesse no mesmo mês da
+// última fatura antiga (ex.: fecha 25/12 vence 01/01 → fecha 29/12 vence
+// 05/01), ele é ABSORVIDO e a fatura vai até o fechamento seguinte (26/12 a
+// 29/01, vence 05/02) — é o caso do Arisson.
+// ⚠️ SEM HISTÓRICO, NADA MUDA: os caminhos antigos seguem intactos (eval
+// compara as saídas). Só cartão com `ciclos_anteriores` passa por aqui.
+
+/** Os regimes antigos válidos, em ordem, ou null (cartão sem troca registrada). */
+function regimesDo(cartao) {
+  if (!cartao?.dia_fechamento) return null;
+  let l = cartao.ciclos_anteriores;
+  if (typeof l === 'string') { try { l = JSON.parse(l); } catch { l = null; } }
+  if (!Array.isArray(l)) return null;
+  const ok = l.filter((r) => r && /^\d{4}-\d{2}-\d{2}$/.test(r.ate || '') && Number(r.fechamento) >= 1 && Number(r.fechamento) <= 31)
+    .map((r) => ({ ate: r.ate, desde: /^\d{4}-\d{2}-\d{2}$/.test(r.desde || '') ? r.desde : null, fechamento: Number(r.fechamento), vencimento: Number(r.vencimento) || null }))
+    .sort((a, b) => a.ate.localeCompare(b.ate));
+  return ok.length ? ok : null;
+}
+
+const mesIdx = (isoStr) => { const [Y, M] = isoStr.split('-').map(Number); return Y * 12 + (M - 1); };
+const deIdx = (k) => [Math.floor(k / 12), ((k % 12) + 12) % 12];
+const dUTC = (isoStr) => { const [Y, M, D] = isoStr.split('-').map(Number); return dataUTC(Y, M - 1, D); };
+
+/** Os fechamentos válidos com os meses de `k0` a `k1`, cada um com o regime dele. */
+function fechamentosComHistorico(cartao, regs, k0, k1) {
+  const todos = [...regs, { ate: null, fechamento: cartao.dia_fechamento, vencimento: cartao.dia_vencimento }];
+  const out = [];
+  for (let i = 0; i < todos.length; i++) {
+    const r = todos[i], ant = todos[i - 1];
+    for (let k = k0; k <= k1; k++) {
+      const [Y, M0] = deIdx(k);
+      const f = iso(fechamentoDe(Y, M0, r.fechamento));
+      // Depois do último fechamento antigo E não antes do dia da troca: os dias
+      // novos nunca criam uma fatura que já teria fechado quando a pessoa trocou.
+      if (ant && (f <= ant.ate || (ant.desde && f < ant.desde))) continue;
+      if (r.ate && f > r.ate) break;
+      out.push({ fim: f, venc: iso(vencimentoApos(dUTC(f), r.vencimento)) });
+    }
+  }
+  out.sort((a, b) => a.fim.localeCompare(b.fim));
+  // Competência única: o fechamento que venceria no mesmo mês do anterior é
+  // ABSORVIDO (a fatura vai até o fechamento seguinte). Sempre o MAIS NOVO —
+  // a fatura antiga nunca muda. É a transição do Arisson; o mesmo vale pros
+  // dias que já repetiam o mês sozinhos (fecha 30 vence 31: fevereiro).
+  const unicos = [];
+  for (const x of out) {
+    if (unicos.length && x.venc.slice(0, 7) <= unicos[unicos.length - 1].venc.slice(0, 7)) continue;
+    unicos.push(x);
+  }
+  return unicos;
+}
+
+/** Os ciclos (mesmo formato de cicloPorFechamento) que fecham nos meses k0..k1. */
+function ciclosComHistorico(cartao, regs, k0, k1) {
+  const naProxima = diaNaProximaDe(cartao);
+  // 3 meses antes pra todo ciclo da janela ter o fechamento anterior (o absorvido pode pular um).
+  const fs = fechamentosComHistorico(cartao, regs, k0 - 3, k1);
+  const out = [];
+  for (let i = 1; i < fs.length; i++) {
+    if (mesIdx(fs[i].fim) < k0) continue;
+    const ini = dUTC(fs[i - 1].fim);
+    if (!naProxima) ini.setUTCDate(ini.getUTCDate() + 1);
+    const fimExcl = dUTC(fs[i].fim);
+    if (!naProxima) fimExcl.setUTCDate(fimExcl.getUTCDate() + 1);
+    const ultimo = new Date(fimExcl); ultimo.setUTCDate(ultimo.getUTCDate() - 1);
+    out.push({
+      ini: iso(ini), fim: fs[i].fim, fimExcl: iso(fimExcl), ultimo: iso(ultimo),
+      venc: fs[i].venc, competencia: fs[i].venc.slice(0, 7),
+      label: `${dm(ini)} a ${dm(ultimo)}`, porCiclo: true,
+    });
+  }
+  return out;
+}
+
+/**
+ * O que gravar em `ciclos_anteriores` quando os dias do cartão mudam (rota de
+ * editar). `antes` = o cartão como está (com o histórico); `hoje` 'YYYY-MM-DD'.
+ * Devolve a lista nova, ou undefined quando não há o que guardar:
+ *   - cartão sem fechamento antes (mês-calendário) ou dias iguais;
+ *   - nenhum fechamento passou desde a última troca (os dias do meio nunca
+ *     fecharam uma fatura — a troca anterior continua valendo).
+ * `ate` = o último fechamento ANTERIOR a hoje: a fatura que fecha hoje ainda
+ * está aberta e já pega os dias novos.
+ */
+function historicoAoTrocar(antes, novos, hoje) {
+  const fAntes = Number(antes?.dia_fechamento) || null;
+  if (!fAntes) return undefined;
+  const fNovo = novos.dia_fechamento === undefined ? fAntes : (Number(novos.dia_fechamento) || null);
+  const vAntes = Number(antes.dia_vencimento) || null;
+  const vNovo = novos.dia_vencimento === undefined ? vAntes : (Number(novos.dia_vencimento) || null);
+  if (fNovo === fAntes && vNovo === vAntes) return undefined;
+  if (!fNovo) return undefined; // virou mês-calendário: fora do escopo
+  const regs = regimesDo(antes) || [];
+  const k = mesIdx(hoje);
+  const fs = regs.length
+    ? fechamentosComHistorico(antes, regs, k - 3, k + 1)
+    : Array.from({ length: 5 }, (_, i) => { const [Y, M0] = deIdx(k - 3 + i); return { fim: iso(fechamentoDe(Y, M0, fAntes)) }; });
+  const passados = fs.filter((x) => x.fim < hoje);
+  const ate = passados.length ? passados[passados.length - 1].fim : null;
+  if (!ate) return undefined;
+  // Nenhuma fatura fechou com os dias do meio: vale a troca anterior, só com a
+  // data nova (os dias novos começam a contar de hoje).
+  if (regs.length && regs[regs.length - 1].ate >= ate) {
+    return [...regs.slice(0, -1), { ...regs[regs.length - 1], desde: hoje }];
+  }
+  return [...regs, { ate, desde: hoje, fechamento: fAntes, vencimento: vAntes }];
+}
+
 // Competência (YYYY-MM) da fatura "atual" de um cartão = a do PRÓXIMO
 // vencimento a partir de hoje. Ex.: fecha 21 / vence 28, hoje 26/07 → a fatura
 // que fechou em 21/07 vence 28/07 (ainda não venceu) → é a atual (comp 2026-07).
@@ -144,6 +265,12 @@ function cicloMesCalendario(ym0, diaVencimento) {
 function competenciaAtual(cartao, hojeStr) {
   const hoje = hojeStr || hojeSP();
   if (!cartao?.dia_fechamento) return hoje.slice(0, 7);
+  const regs = regimesDo(cartao);
+  if (regs) {
+    const k = mesIdx(hoje);
+    const c = ciclosComHistorico(cartao, regs, k - 1, k + 3).find((x) => x.venc >= hoje);
+    if (c) return c.competencia;
+  }
   const [Y, M] = hoje.split('-').map(Number);
   // Começa no ciclo que fechou no mês ANTERIOR: quando o vencimento é antes do
   // fechamento (ex.: fecha 24, vence 5), a fatura que vence hoje fechou no mês
@@ -161,6 +288,14 @@ function competenciaAtual(cartao, hojeStr) {
 function cicloPorCompetencia(cartao, competencia) {
   const comp = /^\d{4}-\d{2}$/.test(competencia || '') ? competencia : hojeSP().slice(0, 7);
   if (!cartao?.dia_fechamento) return cicloMesCalendario(comp, cartao?.dia_vencimento);
+  const regs = regimesDo(cartao);
+  if (regs) {
+    // Fecha no mês do vencimento ou até 2 antes (a transição pode ser longa).
+    const k = mesIdx(comp + '-01');
+    const cs = ciclosComHistorico(cartao, regs, k - 3, k + 1);
+    const c = cs.find((x) => x.competencia === comp) || cs.find((x) => x.competencia > comp);
+    if (c) return c;
+  }
   const [Y, M] = comp.split('-').map(Number);
   const op = opcoesDo(cartao);
   // O ciclo que vence em `comp` fecha no mesmo mês ou no anterior — testa os
@@ -180,6 +315,13 @@ function competenciaVizinha(cartao, competencia, delta) {
     const [Y, M] = base.competencia.split('-').map(Number);
     const d = new Date(Date.UTC(Y, (M - 1) + delta, 1, 12));
     return ym(d);
+  }
+  const regs = regimesDo(cartao);
+  if (regs) {
+    const k = mesIdx(base.fim);
+    const cs = ciclosComHistorico(cartao, regs, Math.min(k, k + delta) - 2, Math.max(k, k + delta) + 2);
+    const i = cs.findIndex((x) => x.fim === base.fim);
+    if (i >= 0 && cs[i + delta]) return cs[i + delta].competencia;
   }
   const [fY, fM] = base.fim.split('-').map(Number);
   return cicloPorFechamento(fY, (fM - 1) + delta, cartao.dia_fechamento, cartao.dia_vencimento, opcoesDo(cartao)).competencia;
@@ -213,6 +355,18 @@ function competenciaVizinha(cartao, competencia, delta) {
  * perto do valor que o próprio banco informa, 12 não mudam e NENHUMA piora.
  * Em dois cartões o erro cai de R$ 134,17 → R$ 0,00 e de R$ 182,59 → R$ 5,00.
  */
+/**
+ * Em que fatura (competência) cai um DIA, neste cartão: o ciclo que o contém.
+ * Sem histórico de troca devolve undefined — quem chama segue a conta de antes.
+ */
+function competenciaDoDiaComHistorico(cartao, dia) {
+  const regs = regimesDo(cartao);
+  if (!regs || !/^\d{4}-\d{2}-\d{2}$/.test(dia || '')) return undefined;
+  const k = mesIdx(dia);
+  const c = ciclosComHistorico(cartao, regs, k, k + 2).find((x) => dia >= x.ini && dia < x.fimExcl);
+  return c ? c.competencia : undefined;
+}
+
 function dataDaFatura(tx) {
   const d = String((tx && tx.data) || '').slice(0, 10);
   const p = tx && tx.of_bill_post_date ? String(tx.of_bill_post_date).slice(0, 10) : null;
@@ -226,4 +380,5 @@ module.exports = {
   TZ, hojeSP, ultimoDia, fechamentoDe, vencimentoApos,
   cicloPorFechamento, cicloMesCalendario, diaNaProximaDe,
   competenciaAtual, cicloPorCompetencia, competenciaVizinha, dataDaFatura,
+  regimesDo, ciclosComHistorico, historicoAoTrocar, competenciaDoDiaComHistorico,
 };

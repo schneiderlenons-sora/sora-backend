@@ -36,6 +36,9 @@ function competenciaDaCompra(tx, cartao, { hoje, billVale = false } = {}) {
   const d = C.dataDaFatura(tx);
   if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) return null;
   if (!cartao.dia_fechamento) return d.slice(0, 7);
+  // Cartão que trocou os dias (migration 250): a fatura do dia pelo histórico.
+  const comHist = C.competenciaDoDiaComHistorico(cartao, d);
+  if (comHist !== undefined) return comHist;
   const [Y, M] = d.split('-').map(Number);
   const op = { diaNaProxima: C.diaNaProximaDe(cartao) };
   for (const off of [0, 1, -1]) {
