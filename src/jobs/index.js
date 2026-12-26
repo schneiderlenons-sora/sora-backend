@@ -2129,6 +2129,19 @@ cron.schedule('0 3 * * *', async () => {
 });
 
 // ─────────────────────────────────────────────────────────────────
+// JOB 4a — 23:30 (UTC, 20:30 em SP): renda fixa manual a % do CDI/Selic rende
+// pelas taxas do Banco Central (services/rendaFixaPosFixada.js). Antes da foto
+// das 23:59, pra foto já sair com o valor do dia. O BC publica a taxa de um
+// dia útil na manhã seguinte; o que faltar entra na próxima noite.
+// ─────────────────────────────────────────────────────────────────
+cron.schedule('30 23 * * *', async () => {
+  try {
+    const r = await require('../services/rendaFixaPosFixada').renderPosFixados({ supabase });
+    console.log(`📈 Pós-fixados: ${r.atualizados} renderam, ${r.iniciados} começaram${r.falhas ? `, ${r.falhas} falharam` : ''}${r.pendente ? ' (migration 249 pendente)' : ''}.`);
+  } catch (e) { console.error('[pos-fixado] job falhou:', e.message); }
+});
+
+// ─────────────────────────────────────────────────────────────────
 // JOB 4 — Todo dia às 23:59: snapshot do patrimônio total
 // ─────────────────────────────────────────────────────────────────
 cron.schedule('59 23 * * *', async () => {

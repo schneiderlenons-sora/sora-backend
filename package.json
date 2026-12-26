@@ -65,6 +65,7 @@
     "eval:aporte-conta-fixa": "node evals/aporteContaFixa.eval.js",
     "eval:parcela-paga-ao-lancar": "node evals/parcelaPagaAoLancar.eval.js",
     "eval:editar-aporte": "node evals/editarAporteInvestimento.eval.js",
+    "eval:rendimento-investimento": "node evals/rendimentoInvestimento.eval.js",
     "agentes:preview": "node scripts/preview-agentes.js",
     "eval:reconciliar-parcelas": "node evals/reconciliarParcelas.eval.js",
     "eval:pago-competencia": "node evals/pagoPorCompetencia.eval.js",

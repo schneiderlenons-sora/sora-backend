@@ -34,6 +34,26 @@ async function getGrupoId(req) {
 const { aplicarAporte, recusaSeDoBanco, dataDoMovimento, instanteDoDia, candidatasAVazia, marcarVazias } = require('../services/aporteInvestimento');
 const hojeSaoPaulo = () => new Date().toLocaleDateString('en-CA', { timeZone: 'America/Sao_Paulo' });
 const { planoDeAtualizarValor } = require('../services/valorInvestimento');
+const PF = require('../services/rendaFixaPosFixada');
+const RM = require('../services/rentabilidadeMedia');
+
+/**
+ * As linhas de `aportes` do grupo, por investimento (média desde a compra e
+ * evolução de antes do cadastro). null se não deu pra ler: quem chama segue
+ * sem a média em vez de falhar a tela.
+ */
+async function movimentosDoGrupo(grupoId) {
+  const ler = (campos) => supabase.from('aportes').select(campos).eq('grupo_id', grupoId);
+  let { data, error } = await ler('investimento_id, tipo, valor, data, custo');
+  if (error && /custo/i.test(error.message || '')) ({ data, error } = await ler('investimento_id, tipo, valor, data'));
+  if (error) { console.warn('[investimentos] aportes não lidos:', error.message); return null; }
+  const por = new Map();
+  for (const m of data || []) {
+    if (!por.has(m.investimento_id)) por.set(m.investimento_id, []);
+    por.get(m.investimento_id).push(m);
+  }
+  return por;
+}
 
 // ── BUSCAS PÚBLICAS DE COTAÇÃO ───────────────────────────────────
 
@@ -336,12 +356,25 @@ router.get('/:phone', auth, exigirPlano('kit', 'premium', 'platinum'), exigirPer
   try {
     const grupoId = await getGrupoId(req);
     if (!grupoId) return res.status(404).json({ erro: 'Não encontrado' });
-    const { data, error } = await supabase.from('investimentos')
+    const { data: linhas, error } = await supabase.from('investimentos')
       .select('*').eq('grupo_id', grupoId).order('created_at');
     // ⚠️ LER O ERRO. Sem isto, falha de leitura respondia 200 com `[]` e a tela
     // mostrava "Nenhum investimento" — pra quem tinha 77 cadastrados, "sumiram"
     // (relato Fabricio, 15/10/2026). Erro tem de chegar como erro.
     if (error) throw error;
+    // Rentabilidade média desde a compra (Cesar, dez/2026): só pros manuais com
+    // data de compra. Sem os aportes lidos, a lista sai sem ela — nunca falha.
+    let data = linhas || [];
+    if (data.some((i) => RM.diaDaCompra(i) && !i.of_id && i.origem !== 'of')) {
+      const movs = await movimentosDoGrupo(grupoId);
+      if (movs) {
+        const hoje = hojeSaoPaulo();
+        data = data.map((i) => {
+          try { return { ...i, media: RM.mediaDoInvestimento(i, movs.get(i.id) || [], hoje) }; }
+          catch { return i; }
+        });
+      }
+    }
     // Caixinha criada vazia não pode sumir como "resgatada" (ver marcarVazias).
     // Só as manuais zeradas consultam o histórico; se a leitura falhar, nenhuma
     // vira vazia — fica como sempre foi.
@@ -463,8 +496,18 @@ router.post('/', auth, exigirPlano('kit', 'premium', 'platinum'), exigirPermissa
       percentual_indexador: percentual_indexador != null ? parseFloat(percentual_indexador) : undefined,
     };
     for (const [k, v] of Object.entries(extras)) if (v !== undefined) linha[k] = v;
+    // CDI/Selic rende sozinho (services/rendaFixaPosFixada.js). Compra antiga
+    // com o valor ainda igual ao aplicado rende desde a compra.
+    const inicioRend = PF.inicioDoRendimento(linha, hojeSaoPaulo());
+    if (inicioRend) linha.rendimento_ate = inicioRend;
 
     let { data, error } = await supabase.from('investimentos').insert(linha).select().single();
+    // Migration 249 ainda não rodou: grava sem o começo do rendimento, mas com
+    // o indexador (o fallback de baixo jogaria fora o indexador junto).
+    if (error && PF.faltaColuna(error)) {
+      delete linha.rendimento_ate;
+      ({ data, error } = await supabase.from('investimentos').insert(linha).select().single());
+    }
 
     // Coluna nova ainda sem migration → regrava só com o essencial, em vez de
     // perder o investimento inteiro (lição do CLAUDE.md).
@@ -498,6 +541,14 @@ router.post('/', auth, exigirPlano('kit', 'premium', 'platinum'), exigirPermissa
       } catch (e) { debito = { erro: e.message }; }
     }
 
+    // Rende já o que for devido desde a compra, pra lista que a tela recarrega
+    // já mostrar o valor de hoje. BC fora do ar não falha o cadastro: o job da
+    // noite recupera.
+    if (PF.rendeSozinho(data) && data.rendimento_ate) {
+      try { await PF.renderPosFixados({ id: data.id, grupoId, timeoutMs: 8000 }); }
+      catch (e) { console.warn('[pos-fixado] rendimento do cadastro fica pra noite:', e.message); }
+    }
+
     res.json(walletOrigem ? { ...data, debito } : data);
   } catch (err) { res.status(500).json({ erro: err.message }); }
 });
@@ -517,7 +568,7 @@ router.post('/', auth, exigirPlano('kit', 'premium', 'platinum'), exigirPermissa
 router.put('/:id/valor', auth, exigirPlano('kit', 'premium', 'platinum'), exigirPermissao('admin', 'escrita'), async (req, res) => {
   try {
     const { data: inv, error: erroLer } = await supabase.from('investimentos')
-      .select('id, nome, ticker, valor_aportado, valor_atual, of_id, origem')
+      .select('id, nome, ticker, valor_aportado, valor_atual, of_id, origem, indexador, percentual_indexador')
       .eq('id', req.params.id).eq('grupo_id', req.grupoId).maybeSingle();
     // ⚠️ Falha de LEITURA não vira "não encontrado": responder 404 faria a tela
     // dizer que o investimento sumiu por causa de um soluço de rede.
@@ -529,11 +580,16 @@ router.put('/:id/valor', auth, exigirPlano('kit', 'premium', 'platinum'), exigir
 
     const plano = planoDeAtualizarValor(inv, req.body?.valor_atual);
     if (plano.erro) return res.status(400).json({ erro: plano.erro, motivo: plano.motivo });
+    // CDI/Selic: o valor digitado é o de hoje (já com o rendimento até ontem);
+    // o automático continua DALI, sem render de novo o que ela já contou.
+    const patch = PF.rendeSozinho(inv) ? { ...plano.patch, rendimento_ate: PF.somarDias(hojeSaoPaulo(), -1) } : plano.patch;
 
     // ⚠️ O erro do update é LIDO. Descartá-lo responderia 200 com null e a tela
     // fecharia dizendo que salvou — o defeito das migrations 121 e 147.
-    const { data, error } = await supabase.from('investimentos')
-      .update(plano.patch).eq('id', inv.id).eq('grupo_id', req.grupoId).select().single();
+    const gravar = (p) => supabase.from('investimentos')
+      .update(p).eq('id', inv.id).eq('grupo_id', req.grupoId).select().single();
+    let { data, error } = await gravar(patch);
+    if (error && PF.faltaColuna(error)) ({ data, error } = await gravar(plano.patch));
     if (error) return res.status(500).json({ erro: `Não consegui atualizar: ${error.message}` });
 
     res.json({ ok: true, investimento: data, temporario: plano.temporario });
@@ -552,7 +608,19 @@ router.put('/:id', auth, exigirPlano('kit', 'premium', 'platinum'), exigirPermis
     const campos = ['nome','ticker','quantidade','preco_unitario','valor_atual','valor_aportado','is_reserva_emergencia','meta_id'];
     const update = {};
     campos.forEach(c => { if (req.body[c] !== undefined) update[c] = req.body[c]; });
+    // Como o papel rende (Cesar, dez/2026): sem isto, um Tesouro Selic salvo com
+    // "taxa 0" só se corrigia excluindo e cadastrando de novo.
+    const numOuNulo = (v) => (v === null || v === '' ? null : (Number.isFinite(Number(v)) ? Number(v) : undefined));
+    if (req.body.indexador !== undefined) update.indexador = req.body.indexador ? String(req.body.indexador).trim().slice(0, 30) : null;
+    for (const c of ['percentual_indexador', 'taxa_anual']) {
+      if (req.body[c] === undefined) continue;
+      const n = numOuNulo(req.body[c]);
+      if (n === undefined) return res.status(400).json({ erro: `Valor inválido em ${c === 'taxa_anual' ? 'taxa' : 'percentual'}.` });
+      update[c] = n;
+    }
+    if (req.body.data_vencimento !== undefined) update.data_vencimento = req.body.data_vencimento || null;
     if (!Object.keys(update).length) return res.status(400).json({ erro: 'Nada para atualizar.' });
+    const mexeNoRendimento = ['indexador', 'percentual_indexador', 'ticker'].some((c) => c in update);
 
     // ⚠️ A TRAVA DO OPEN FINANCE FALTAVA AQUI. Aporte e resgate já a tinham;
     // o PUT não — e `upsertInvestimento` regrava quantidade, preço e valores a
@@ -566,13 +634,23 @@ router.put('/:id', auth, exigirPlano('kit', 'premium', 'platinum'), exigirPermis
     const soNossas = Object.keys(update).every((c) => c === 'is_reserva_emergencia' || c === 'meta_id');
     if (!soNossas) {
       const { data: alvo } = await supabase.from('investimentos')
-        .select('id, of_id, origem').eq('id', req.params.id).eq('grupo_id', req.grupoId).maybeSingle();
+        .select('id, of_id, origem, ticker, indexador, percentual_indexador').eq('id', req.params.id).eq('grupo_id', req.grupoId).maybeSingle();
       const recusa = recusaSeDoBanco(alvo, 'ajuste');
       if (recusa) return res.status(409).json(recusa);
+      // Mudou como rende: o valor de agora vale como o de hoje e o automático
+      // recomeça daqui (sem retroativo); deixou de ser CDI/Selic, para.
+      if (alvo && mexeNoRendimento) {
+        update.rendimento_ate = PF.rendeSozinho({ ...alvo, ...update }) ? PF.somarDias(hojeSaoPaulo(), -1) : null;
+      }
     }
 
-    const { data, error } = await supabase.from('investimentos')
-      .update(update).eq('id', req.params.id).eq('grupo_id', req.grupoId).select().single();
+    const gravar = (u) => supabase.from('investimentos')
+      .update(u).eq('id', req.params.id).eq('grupo_id', req.grupoId).select().single();
+    let { data, error } = await gravar(update);
+    if (error && PF.faltaColuna(error)) {
+      delete update.rendimento_ate;
+      ({ data, error } = await gravar(update));
+    }
     if (error) {
       console.error('[investimentos] update falhou:', error.message);
       return res.status(500).json({ erro: `Não consegui atualizar: ${error.message}` });
@@ -1299,8 +1377,23 @@ router.get('/:phone/patrimonio-total', auth, exigirPlano('kit', 'premium', 'plat
     const grupoId = await getGrupoId(req);
     if (!grupoId) return res.status(404).json({ erro: 'Não encontrado' });
     const P = require('../services/patrimonio');
-    const [hoje, historico] = await Promise.all([P.lerPatrimonio(grupoId), P.lerHistorico(grupoId)]);
-    res.json({ hoje, historico, dia: P.diaSP(new Date()) });
+    const dia = P.diaSP(new Date());
+    const [hoje, fotos, invs, movs] = await Promise.all([
+      P.lerPatrimonio(grupoId), P.lerHistorico(grupoId),
+      supabase.from('investimentos')
+        .select('id, created_at, data_compra, valor_atual, valor_aportado, is_reserva_emergencia, of_id, origem')
+        .eq('grupo_id', grupoId),
+      movimentosDoGrupo(grupoId),
+    ]);
+    // Cesar: a evolução começava no dia do CADASTRO, não da compra. Os dias
+    // entre a compra e o cadastro ganham uma estimativa marcada `estimado`.
+    // Qualquer falha aqui devolve só as fotos, como antes.
+    let historico = fotos;
+    if (!invs.error && movs) {
+      try { historico = RM.completarHistorico({ historico: fotos, investimentos: invs.data || [], movsPorInv: movs, hoje: dia }); }
+      catch (e) { console.warn('[patrimonio] estimativa de antes do cadastro falhou:', e.message); }
+    }
+    res.json({ hoje, historico, dia });
   } catch (err) { res.status(500).json({ erro: err.message }); }
 });
 
