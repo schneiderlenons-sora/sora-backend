@@ -61,7 +61,7 @@ const base = () => ({
   // §3 Sem a migration 228
   b = banco(base(), { sem228: true }); b.agora = '2026-12-14T15:00:00Z'; await P.fotografar(G, { supabase: b, agora: new Date(b.agora) });
   eq([b.t.patrimonio_historico.length, b.t.patrimonio_historico[0].investido, 'em_conta' in b.t.patrimonio_historico[0]], [1, 1500.56, false], '§3 guarda o ponto mesmo sem as colunas');
-  eq(await P.lerHistorico(G, { supabase: b }), [{ data: '2026-12-14', em_conta: null, caixinhas: null, reserva: null, investido: 1500.56, total: null }], '§3 total desconhecido é null, não zero');
+  eq(await P.lerHistorico(G, { supabase: b }), [{ data: '2026-12-14', em_conta: null, caixinhas: null, reserva: null, investido: 1500.56, total: null, foto_em: '2026-12-14T15:00:00.000Z' }], '§3 total desconhecido é null, não zero');
 
   // §4 A série
   const L = (data, o) => ({ data, investido: null, em_conta: null, caixinhas: null, reserva: null, ...o });
@@ -70,9 +70,9 @@ const base = () => ({
     L('2026-12-01T14:00:00Z', { investido: 80, em_conta: 5 }), L('2026-12-01T20:00:00Z', { investido: 81, em_conta: 6, caixinhas: 3, reserva: 40 }),
     L('2026-11-30T14:00:00Z', {}),
   ]), [
-    { data: '2026-12-01', em_conta: 6, caixinhas: 3, reserva: 40, investido: 81, total: 90 },
-    { data: '2026-12-02', em_conta: 10, caixinhas: null, reserva: null, investido: 90, total: 100 },
-  ], '§4 um por dia, com as partes vence, vazio sai, ordem crescente');
+    { data: '2026-12-01', em_conta: 6, caixinhas: 3, reserva: 40, investido: 81, total: 90, foto_em: '2026-12-01T20:00:00.000Z' },
+    { data: '2026-12-02', em_conta: 10, caixinhas: null, reserva: null, investido: 90, total: 100, foto_em: '2026-12-02T14:00:00.000Z' },
+  ], '§4 um por dia, com as partes vence, vazio sai, ordem crescente; foto_em = a hora da foto que valeu');
   eq(P.serieDoPatrimonio([L('2026-12-02T01:00:00Z', { investido: 1, em_conta: 1 })])[0].data, '2026-12-01', '§4 o dia é o de São Paulo');
   eq(P.serieDoPatrimonio(null), [], '§4 vazio');
 

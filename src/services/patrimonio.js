@@ -93,6 +93,9 @@ function serieDoPatrimonio(linhas) {
     dias.set(dia, {
       data: dia, em_conta: emConta, caixinhas: cx, reserva: n(l.reserva), investido,
       total: emConta === null || investido === null ? null : cent(emConta + (cx || 0) + investido),
+      // A HORA da foto: o que foi cadastrado depois dela, no mesmo dia, não está
+      // nela (Cesar cadastrou às 22h; a foto é das 20h59). rentabilidadeMedia.js.
+      foto_em: l.data ? new Date(l.data).toISOString() : null,
     });
   }
   return [...dias.values()].sort((a, b) => a.data.localeCompare(b.data));

@@ -251,6 +251,36 @@ caso('nada a estimar → histórico intacto', () => {
   const h = RM.completarHistorico({ historico: fotos, investimentos: [{ ...FUNDO, data_compra: '2026-12-20T00:00:00+00:00', created_at: '2026-12-20T12:00:00Z' }], movsPorInv: new Map(), hoje: '2026-12-26' });
   assert.deepStrictEqual(h, fotos);
 });
+caso('cadastrado DEPOIS da foto, no mesmo dia: a foto não tem, a estimativa entra (Cesar)', () => {
+  // Foto das 23:59 UTC = 20h59 em São Paulo; cadastro às 22h29 de São Paulo.
+  const fotos = [{ data: '2026-12-25', em_conta: 0, caixinhas: 0, reserva: 0, investido: 0, total: 0, foto_em: '2026-12-25T23:59:27.344Z' }];
+  const depois = { ...FUNDO, created_at: '2026-12-26T01:29:09Z' };
+  const h = RM.completarHistorico({ historico: fotos, investimentos: [depois], movsPorInv: new Map(), hoje: '2026-12-26' });
+  const p25 = h.find((p) => p.data === '2026-12-25');
+  assert.strictEqual(p25.estimado, true);
+  perto(p25.investido, 1210, 1);
+  assert.strictEqual(p25.total, p25.investido, 'sem queda falsa no dia da foto');
+  // Cadastrado ANTES da foto, no mesmo dia: a foto já o inclui, não soma de novo.
+  const antesDaFoto = { ...FUNDO, created_at: '2026-12-25T15:00:00Z' };
+  const fotoCom = [{ ...fotos[0], investido: 1210, total: 1210 }];
+  const h2 = RM.completarHistorico({ historico: fotoCom, investimentos: [antesDaFoto], movsPorInv: new Map(), hoje: '2026-12-26' });
+  assert.deepStrictEqual(h2[h2.length - 1], fotoCom[0]);
+  // Série antiga, sem a hora da foto: vale o dia, como antes.
+  const semHora = [{ data: '2026-12-25', em_conta: 0, caixinhas: 0, reserva: 0, investido: 0, total: 0 }];
+  const h3 = RM.completarHistorico({ historico: semHora, investimentos: [depois], movsPorInv: new Map(), hoje: '2026-12-26' });
+  assert.deepStrictEqual(h3[h3.length - 1], semHora[0]);
+});
+caso('antes da 1ª foto, a aba Total também ganha a estimativa: investimentos + saldo da 1ª foto (Cesar)', () => {
+  const fotos = [{ data: '2026-12-20', em_conta: 500, caixinhas: 20, reserva: 0, investido: 0, total: 520, foto_em: '2026-12-20T23:59:00Z' }];
+  const h = RM.completarHistorico({ historico: fotos, investimentos: [{ ...FUNDO, created_at: '2026-12-26T15:00:00Z' }], movsPorInv: new Map(), hoje: '2026-12-26' });
+  const antes = h.filter((p) => p.data < '2026-12-20');
+  assert.ok(antes.length > 700);
+  assert.ok(antes.every((p) => p.estimado === true && p.em_conta === null && p.total === Math.round((p.investido + 520) * 100) / 100));
+  // 1ª foto sem saldo de conta (antes da migration 228): total segue sem estimativa.
+  const semSaldo = [{ data: '2026-12-20', em_conta: null, caixinhas: null, reserva: null, investido: 0, total: null }];
+  const h2 = RM.completarHistorico({ historico: semSaldo, investimentos: [{ ...FUNDO, created_at: '2026-12-26T15:00:00Z' }], movsPorInv: new Map(), hoje: '2026-12-26' });
+  assert.ok(h2.filter((p) => p.data < '2026-12-20').every((p) => p.total === null));
+});
 caso('reserva estimada vai na fatia da reserva', () => {
   const h = RM.completarHistorico({ historico: [], investimentos: [{ ...FUNDO, is_reserva_emergencia: true }], movsPorInv: new Map(), hoje: '2026-12-26' });
   assert.strictEqual(h[10].reserva, h[10].investido);

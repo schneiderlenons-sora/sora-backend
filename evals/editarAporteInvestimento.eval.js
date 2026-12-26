@@ -49,6 +49,14 @@ caso('resgate antigo (sem custo): nada, explica', () => {
   const p = MI.oQuePode({ tipo: 'resgate', custo: null }, CDB);
   assert.strictEqual(p.excluir, false); assert.match(p.motivo, /antes/);
 });
+caso('resgate antigo de investimento APAGADO: exclui só a linha (Cesar)', () => {
+  const p = MI.oQuePode({ tipo: 'resgate', custo: null }, null);
+  assert.strictEqual(p.excluir, true); assert.strictEqual(p.editar, false);
+  assert.match(p.motivo, /excluído/);
+  assert.strictEqual(MI.mexeNaPosicao(null), false);
+  // com o investimento vivo a trava continua
+  assert.strictEqual(MI.oQuePode({ tipo: 'resgate', custo: null }, CDB).excluir, false);
+});
 caso('provento/imposto: nada', () => {
   assert.strictEqual(MI.oQuePode({ tipo: 'provento' }, CDB).excluir, false);
 });

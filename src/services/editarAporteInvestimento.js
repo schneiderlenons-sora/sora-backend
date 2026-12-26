@@ -34,6 +34,7 @@ const MOTIVOS = {
   resgate_antigo: 'Este resgate foi lançado antes de a Sora guardar o que ele tirou do investimento, então não dá para desfazer sozinho. Ajuste o investimento em Editar.',
   resgate_editar: 'Resgate não se edita: exclua e lance de novo com o valor certo.',
   do_banco:       'Movimentação informada pelo banco: não se altera por aqui.',
+  orfa:           'O investimento deste resgate foi excluído: apagar a linha não muda mais nada.',
 };
 
 /**
@@ -47,6 +48,11 @@ function oQuePode(mov, inv) {
   if (mov?.transacao_id) return { editar: false, excluir: false, motivo: MOTIVOS.conta_fixa };
   const doBanco = !!(inv && recusaSeDoBanco(inv));
   if (tipo === 'resgate') {
+    // Investimento já excluído (Cesar, 26/12/2026: apagou e cadastrou de novo):
+    // não há posição a desfazer, então o custo não faz falta. Sem isto a linha
+    // ficava presa na lista pra sempre. `inv` nulo é "sumiu" mesmo: falha de
+    // leitura lança erro em lerMovimento.
+    if (!inv) return { editar: false, excluir: true, motivo: MOTIVOS.orfa };
     // Do banco, a posição nem se mexe: excluir a linha é seguro mesmo sem custo.
     if (!doBanco && !temNumero(mov?.custo)) return { editar: false, excluir: false, motivo: MOTIVOS.resgate_antigo };
     return { editar: false, excluir: true, motivo: doBanco ? MOTIVOS.banco : MOTIVOS.resgate_editar };

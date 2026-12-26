@@ -149,6 +149,7 @@ function completarHistorico({ historico = [], investimentos = [], movsPorInv = n
     est.push({
       id: inv.id,
       registro: inv.created_at ? diaSP(inv.created_at) : hoje,
+      criado: inv.created_at ? Date.parse(inv.created_at) : NaN,
       inicio: fluxos[0].dia, fluxos, taxa: taxa ?? 0,
       reserva: inv.is_reserva_emergencia === true,
     });
@@ -156,8 +157,18 @@ function completarHistorico({ historico = [], investimentos = [], movsPorInv = n
   if (!est.length) return historico;
 
   const valorDe = (e, d) => Math.max(0, valorNoDia(e.fluxos, e.taxa, d));
+  // Falta na foto o que foi cadastrado DEPOIS dela. Pela hora, não pelo dia: a
+  // foto é tirada às 20h59 e o que entrou às 22h do mesmo dia não está nela
+  // (Cesar, 26/12/2026: três investimentos somando R$ 43 mil viraram uma queda
+  // falsa no gráfico). Sem a hora (série antiga), vale o dia.
+  const faltaNa = (e, p) => {
+    if (e.inicio > p.data) return false;
+    const t = p.foto_em ? Date.parse(p.foto_em) : NaN;
+    if (Number.isFinite(t) && Number.isFinite(e.criado)) return e.criado > t;
+    return p.data < e.registro;
+  };
   const saida = historico.map((p) => {
-    const faltam = est.filter((e) => e.inicio <= p.data && p.data < e.registro);
+    const faltam = est.filter((e) => faltaNa(e, p));
     if (!faltam.length || p.investido === null || p.investido === undefined) return p;
     const soma = cent(faltam.reduce((s, e) => s + valorDe(e, p.data), 0));
     const res = cent(faltam.filter((e) => e.reserva).reduce((s, e) => s + valorDe(e, p.data), 0));
@@ -175,13 +186,21 @@ function completarHistorico({ historico = [], investimentos = [], movsPorInv = n
   const primeira = historico[0]?.data || hoje;
   const comeco = est.reduce((m, e) => (e.inicio < m ? e.inicio : m), primeira);
   if (!tudoManual || comeco >= primeira) return saida;
+  // O TOTAL também ganha a estimativa (Cesar: a aba "Total" começava na 1ª
+  // foto). Contas e caixinhas não têm passado conhecido: ficam com o saldo da
+  // 1ª foto, parado. Sem saldo na 1ª foto, o total fica sem estimativa.
+  const p0 = historico[0];
+  const saldos = p0 && p0.em_conta !== null && p0.em_conta !== undefined
+    ? cent((Number(p0.em_conta) || 0) + (Number(p0.caixinhas) || 0)) : null;
   const antes = [];
   for (let d = comeco; d < primeira && d < hoje; d = somarDias(d, 1)) {
     const vivos = est.filter((e) => e.inicio <= d);
     if (!vivos.length) continue;
+    const investido = cent(vivos.reduce((s, e) => s + valorDe(e, d), 0));
     antes.push({
-      data: d, estimado: true, em_conta: null, caixinhas: null, total: null,
-      investido: cent(vivos.reduce((s, e) => s + valorDe(e, d), 0)),
+      data: d, estimado: true, em_conta: null, caixinhas: null,
+      total: saldos === null ? null : cent(investido + saldos),
+      investido,
       reserva: cent(vivos.filter((e) => e.reserva).reduce((s, e) => s + valorDe(e, d), 0)),
     });
   }
