@@ -14,6 +14,8 @@ const {
 // Moeda base do grupo (migration 168): cotação em real vira a moeda do grupo.
 const { moedaBaseDoGrupo, taxasParaBase, taxaEntre, fatorCotacaoParaBase } = require('../services/moeda');
 const { debitarConta } = require('../services/contaDebito');
+const MI = require('../services/editarAporteInvestimento');
+const { moverSaldo } = require('../services/saldoCarteira');
 const { custoMensalDividas } = require('../services/custoMensalDividas');
 
 const norm = p => p?.replace(/\D/g, '');
@@ -615,10 +617,12 @@ router.get('/:phone/aportes', auth, exigirPlano('kit', 'premium', 'platinum'), e
     const grupoId = await getGrupoId(req);
     if (!grupoId) return res.status(404).json({ erro: 'Não encontrado' });
     const { data, error } = await supabase.from('aportes')
-      .select('*, investimentos(nome)').eq('grupo_id', grupoId)
+      .select('*, investimentos(id, nome, ticker, quantidade, of_id, origem)').eq('grupo_id', grupoId)
       .order('data', { ascending: false }).limit(50);
     if (error) throw error;   // erro não é "nenhum aporte" (ver GET /:phone)
-    res.json(data || []);
+    // `pode` = editar/excluir e, quando não pode, a frase que a tela mostra
+    // (services/editarAporteInvestimento.js, a mesma regra das rotas abaixo).
+    res.json((data || []).map((a) => ({ ...a, pode: MI.oQuePode(a, a.investimentos), cotas: MI.cotasDaLinha(a) })));
   } catch (err) { res.status(500).json({ erro: err.message }); }
 });
 
@@ -666,12 +670,19 @@ router.post('/aportes', auth, exigirPlano('kit', 'premium', 'platinum'), exigirP
     // ⚠️ O `error` É LIDO — esta rota tinha o mesmo defeito do POST de
     // investimento: `const { data } = insert()` e `res.json(data)` devolviam
     // 200 com null quando falhava, e o painel achava que tinha salvado.
-    const { data: aporte, error: eAp } = await supabase.from('aportes').insert({
+    const linhaAporte = {
       grupo_id: grupoId, valor: v,
       investimento_id: investimento_id || null,
       descricao: descricaoFinal,
       ...(quando.dia ? { data: instanteDoDia(quando.dia) } : {}),
-    }).select().single();
+    };
+    // `quantidade` (248) é o que deixa EXCLUIR o aporte desfazer as cotas.
+    let { data: aporte, error: eAp } = await supabase.from('aportes')
+      .insert(qtdInformada ? { ...linhaAporte, quantidade: qtdInformada } : linhaAporte).select().single();
+    if (eAp && qtdInformada && /quantidade/i.test(eAp.message || '')) {
+      // 248 pendente: grava como antes (excluir só não desfaz as cotas).
+      ({ data: aporte, error: eAp } = await supabase.from('aportes').insert(linhaAporte).select().single());
+    }
     if (eAp) {
       console.error('[aportes] insert falhou:', eAp.message);
       return res.status(500).json({ erro: `Não consegui registrar o aporte: ${eAp.message}` });
@@ -704,6 +715,7 @@ router.post('/aportes', auth, exigirPlano('kit', 'premium', 'platinum'), exigirP
         });
       } catch (e) { debito = { erro: e.message }; }
     }
+    await ligarLancamento(grupoId, aporte.id, debito);
 
     res.json({ ...aporte, debito });
   } catch (err) { res.status(500).json({ erro: err.message }); }
@@ -746,7 +758,21 @@ router.post('/resgates', auth, exigirPlano('kit', 'premium', 'platinum'), exigir
       descricao: descricao || `Resgate: ${inv.nome}`,
       ...(quando.dia ? { data: instanteDoDia(quando.dia) } : {}),
     };
-    let { data: mov, error: eMov } = await supabase.from('aportes').insert(linha).select().single();
+    // O que o resgate TIROU (248): sem isto excluir o resgate não teria como
+    // devolver o aportado, que sai proporcional (resgateInvestimento.js).
+    const aportadoAntes = Number(inv.valor_aportado) || 0;
+    const qtdTirada = calc.patch.quantidade !== undefined
+      ? Math.round(((Number(inv.quantidade) || 0) - calc.patch.quantidade) * 1e8) / 1e8 : 0;
+    const desfazer = {
+      custo: calc.patch.valor_aportado !== undefined
+        ? Math.round((aportadoAntes - calc.patch.valor_aportado) * 100) / 100 : 0,
+      quantidade: qtdTirada > 0 ? qtdTirada : null,
+    };
+    let { data: mov, error: eMov } = await supabase.from('aportes').insert({ ...linha, ...desfazer }).select().single();
+    if (eMov && /custo|quantidade/i.test(eMov.message || '')) {
+      // 248 pendente: grava como antes (esse resgate só não poderá ser excluído).
+      ({ data: mov, error: eMov } = await supabase.from('aportes').insert(linha).select().single());
+    }
     // Migration 122 pendente (sem a coluna `tipo`) → o resgate NÃO pode entrar
     // como se fosse aporte, senão o extrato mente. Melhor recusar com instrução.
     if (eMov && /tipo/i.test(eMov.message || '')) {
@@ -778,8 +804,197 @@ router.post('/resgates', auth, exigirPlano('kit', 'premium', 'platinum'), exigir
         });
       } catch (e) { credito = { erro: e.message }; }
     }
+    await ligarLancamento(grupoId, mov.id, credito);
 
     res.json({ ...mov, zerou: calc.zerou, credito });
+  } catch (err) { res.status(500).json({ erro: err.message }); }
+});
+
+// ── EDITAR / EXCLUIR APORTE OU RESGATE (Cesar, 25/12/2026) ─────────
+// Regra pura e motivos em services/editarAporteInvestimento.js
+// (`npm run eval:editar-aporte`).
+
+/** Liga o aporte/resgate ao lançamento que mexeu na conta (`conta_tx_id`, 248). */
+async function ligarLancamento(grupoId, movId, resultado) {
+  const txId = resultado && resultado.tx && resultado.tx.id;
+  if (!movId || !txId) return;
+  const { error } = await supabase.from('aportes').update({ conta_tx_id: txId })
+    .eq('id', movId).eq('grupo_id', grupoId);
+  if (error && !/conta_tx_id/i.test(error.message || '')) console.warn('[aportes] vínculo com a conta falhou:', error.message);
+}
+
+async function lerMovimento(grupoId, id) {
+  const { data: mov, error } = await supabase.from('aportes')
+    .select('*').eq('id', id).eq('grupo_id', grupoId).maybeSingle();
+  if (error) throw new Error(`Não consegui ler a movimentação: ${error.message}`);
+  if (!mov) return { mov: null, inv: null };
+  let inv = null;
+  if (mov.investimento_id) {
+    const { data, error: eInv } = await supabase.from('investimentos')
+      .select('id, nome, ticker, valor_aportado, valor_atual, quantidade, of_id, origem')
+      .eq('id', mov.investimento_id).eq('grupo_id', grupoId).maybeSingle();
+    if (eInv) throw new Error(`Não consegui ler o investimento: ${eInv.message}`);
+    inv = data || null;
+  }
+  return { mov, inv };
+}
+
+async function lancamentoDaConta(grupoId, txId) {
+  if (!txId) return null;
+  const { data } = await supabase.from('transacoes').select('*')
+    .eq('id', txId).eq('grupo_id', grupoId).maybeSingle();
+  return data || null;
+}
+
+async function contaPorNome(grupoId, nome) {
+  if (!nome) return null;
+  const { data } = await supabase.from('wallets').select('id, nome, saldo, of_conta_id')
+    .eq('grupo_id', grupoId).ilike('nome', nome).maybeSingle();
+  return data || null;
+}
+
+const diaSP = (iso) => (iso ? new Date(iso).toLocaleDateString('en-CA', { timeZone: 'America/Sao_Paulo' }) : null);
+
+// PUT /api/investimentos/aportes/:id  { valor, quantidade?, data?, descricao? }
+router.put('/aportes/:id', auth, exigirPlano('kit', 'premium', 'platinum'), exigirPermissao('admin', 'escrita'), async (req, res) => {
+  try {
+    const grupoId = await getGrupoId(req);
+    if (!grupoId) return res.status(404).json({ erro: 'Não encontrado' });
+    const { mov, inv } = await lerMovimento(grupoId, req.params.id);
+    if (!mov) return res.status(404).json({ erro: 'Movimentação não encontrada.' });
+    const pode = MI.oQuePode(mov, inv);
+    if (!pode.editar) return res.status(409).json({ erro: pode.motivo || 'Esta movimentação não pode ser editada.' });
+
+    // Data: só muda quando a pessoa trocou o dia (manter a hora de quem não mexeu).
+    const diaAntigo = diaSP(mov.data);
+    const diaPedido = req.body.data ? String(req.body.data).slice(0, 10) : diaAntigo;
+    const mudouDia = !!diaPedido && diaPedido !== diaAntigo;
+    if (mudouDia) {
+      const quando = dataDoMovimento(diaPedido, hojeSaoPaulo());
+      if (!quando.ok) return res.status(400).json({ erro: quando.erro });
+    }
+
+    const cotasAntigas = MI.cotasDaLinha(mov);
+    let calc;
+    if (MI.mexeNaPosicao(inv)) {
+      calc = MI.editarAporte(inv, mov, { valor: req.body.valor, quantidade: req.body.quantidade });
+    } else {
+      const a = aplicarAporte({}, { valor: req.body.valor });   // só valida o valor
+      calc = a.ok ? { ok: true, patch: null, aportado: a.aportado, quantidade: null } : a;
+    }
+    if (!calc.ok) return res.status(400).json({ erro: calc.erro });
+
+    const descricao = String(req.body.descricao ?? mov.descricao ?? '').trim().slice(0, 200) || 'Aporte manual';
+    const nova = {
+      valor: calc.aportado, descricao,
+      ...(mudouDia ? { data: instanteDoDia(diaPedido) } : {}),
+      // Cotas só quando a linha já guardava (coluna existe e a regra as refez).
+      ...(cotasAntigas !== null ? { quantidade: calc.quantidade } : {}),
+    };
+    const antiga = {
+      valor: mov.valor, descricao: mov.descricao, data: mov.data,
+      ...(cotasAntigas !== null ? { quantidade: mov.quantidade } : {}),
+    };
+
+    const { error: eLinha } = await supabase.from('aportes').update(nova).eq('id', mov.id).eq('grupo_id', grupoId);
+    if (eLinha) return res.status(500).json({ erro: `Não consegui salvar o aporte: ${eLinha.message}` });
+
+    if (calc.patch) {
+      const { error: eUp } = await supabase.from('investimentos')
+        .update({ ...calc.patch, ultima_atualizacao: new Date().toISOString() })
+        .eq('id', inv.id).eq('grupo_id', grupoId);
+      if (eUp) {
+        await supabase.from('aportes').update(antiga).eq('id', mov.id).eq('grupo_id', grupoId);
+        return res.status(500).json({ erro: `Não consegui atualizar o investimento: ${eUp.message}` });
+      }
+    }
+
+    // O lançamento que descontou a conta acompanha valor e data.
+    let conta = null;
+    const tx = await lancamentoDaConta(grupoId, mov.conta_tx_id);
+    if (tx) {
+      const patchTx = {};
+      let delta = 0;
+      let aviso = null;
+      if (Math.round((Number(tx.valor) || 0) * 100) !== Math.round(calc.aportado * 100)) {
+        if (tx.valor_moeda !== null && tx.valor_moeda !== undefined) {
+          aviso = 'O lançamento da conta está em outra moeda: ajuste o valor dele em Transações.';
+        } else {
+          patchTx.valor = calc.aportado;
+          delta = MI.deltaNoSaldo(tx, calc.aportado);
+        }
+      }
+      if (mudouDia) patchTx.data = diaPedido;
+      if (Object.keys(patchTx).length) {
+        const { error: eTx } = await supabase.from('transacoes').update(patchTx).eq('id', tx.id).eq('grupo_id', grupoId);
+        if (eTx) aviso = 'O lançamento da conta não foi atualizado: ajuste em Transações.';
+        else if (delta) await moverSaldo(await contaPorNome(grupoId, tx.carteira_nome), delta);
+      }
+      conta = { nome: tx.carteira_nome, aviso };
+    }
+
+    res.json({ ok: true, conta });
+  } catch (err) { res.status(500).json({ erro: err.message }); }
+});
+
+// DELETE /api/investimentos/aportes/:id
+router.delete('/aportes/:id', auth, exigirPlano('kit', 'premium', 'platinum'), exigirPermissao('admin', 'escrita'), async (req, res) => {
+  try {
+    const grupoId = await getGrupoId(req);
+    if (!grupoId) return res.status(404).json({ erro: 'Não encontrado' });
+    const { mov, inv } = await lerMovimento(grupoId, req.params.id);
+    if (!mov) return res.status(404).json({ erro: 'Movimentação não encontrada.' });
+    const pode = MI.oQuePode(mov, inv);
+    if (!pode.excluir) return res.status(409).json({ erro: pode.motivo || 'Esta movimentação não pode ser excluída.' });
+
+    let patch = null;
+    let avisoCotas = false;
+    if (MI.mexeNaPosicao(inv)) {
+      if (mov.tipo === 'resgate') {
+        const r = MI.desfazerResgate(inv, mov);
+        if (!r.ok) return res.status(409).json({ erro: r.erro });
+        patch = r.patch;
+      } else {
+        const r = MI.desfazerAporte(inv, mov);
+        patch = r.patch;
+        avisoCotas = r.avisoCotas;
+      }
+    }
+
+    // Apaga a linha PRIMEIRO e só desfaz se ela de fato saiu: dois toques
+    // seguidos não descontam duas vezes.
+    const { data: apagadas, error: eDel } = await supabase.from('aportes').delete()
+      .eq('id', mov.id).eq('grupo_id', grupoId).select('id');
+    if (eDel) return res.status(500).json({ erro: `Não consegui excluir: ${eDel.message}` });
+    if (!apagadas || !apagadas.length) return res.status(404).json({ erro: 'Esta movimentação já foi excluída.' });
+
+    if (patch) {
+      const { error: eUp } = await supabase.from('investimentos')
+        .update({ ...patch, ultima_atualizacao: new Date().toISOString() })
+        .eq('id', inv.id).eq('grupo_id', grupoId);
+      if (eUp) {
+        await supabase.from('aportes').insert(mov);   // volta como estava
+        return res.status(500).json({ erro: `Não consegui atualizar o investimento: ${eUp.message}` });
+      }
+    }
+
+    // O lançamento da conta sai junto e o saldo volta (mesma regra do DELETE
+    // de transação; conta do banco não tem saldo mexido).
+    let conta = null;
+    const tx = await lancamentoDaConta(grupoId, mov.conta_tx_id);
+    if (tx) {
+      const { data: foi, error: eTx } = await supabase.from('transacoes').delete()
+        .eq('id', tx.id).eq('grupo_id', grupoId).select('id');
+      if (eTx || !foi || !foi.length) {
+        conta = { nome: tx.carteira_nome, aviso: 'O lançamento da conta não foi apagado: apague em Transações.' };
+      } else {
+        const delta = MI.estornoNoSaldo(tx);
+        const voltou = delta ? await moverSaldo(await contaPorNome(grupoId, tx.carteira_nome), delta) : false;
+        conta = { nome: tx.carteira_nome, apagado: true, saldo_voltou: voltou };
+      }
+    }
+
+    res.json({ ok: true, conta, aviso_cotas: avisoCotas, sem_vinculo: !mov.conta_tx_id });
   } catch (err) { res.status(500).json({ erro: err.message }); }
 });
 
