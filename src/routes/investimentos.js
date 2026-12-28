@@ -694,10 +694,21 @@ router.get('/:phone/aportes', auth, exigirPlano('kit', 'premium', 'platinum'), e
   try {
     const grupoId = await getGrupoId(req);
     if (!grupoId) return res.status(404).json({ erro: 'Não encontrado' });
-    const { data, error } = await supabase.from('aportes')
-      .select('*, investimentos(id, nome, ticker, quantidade, of_id, origem)').eq('grupo_id', grupoId)
-      .order('data', { ascending: false }).limit(50);
-    if (error) throw error;   // erro não é "nenhum aporte" (ver GET /:phone)
+    // ⚠️ TODOS os aportes, em lotes de 1000 (o teto do Supabase por leitura).
+    // Era .limit(50): quem tinha mais de 50 não via nem editava os antigos, e
+    // os totais da aba (mês, ano) saíam a menor (Cesar, 103 aportes, 28/12/2026).
+    // A tela pagina; a ordem tem desempate por id pra o lote não repetir linha.
+    const LOTE = 1000, TETO = 20000;
+    const data = [];
+    for (let de = 0; de < TETO; de += LOTE) {
+      const { data: lote, error } = await supabase.from('aportes')
+        .select('*, investimentos(id, nome, ticker, quantidade, of_id, origem)').eq('grupo_id', grupoId)
+        .order('data', { ascending: false }).order('id', { ascending: false })
+        .range(de, de + LOTE - 1);
+      if (error) throw error;   // erro não é "nenhum aporte" (ver GET /:phone)
+      data.push(...(lote || []));
+      if (!lote || lote.length < LOTE) break;
+    }
     // `pode` = editar/excluir e, quando não pode, a frase que a tela mostra
     // (services/editarAporteInvestimento.js, a mesma regra das rotas abaixo).
     res.json((data || []).map((a) => ({ ...a, pode: MI.oQuePode(a, a.investimentos), cotas: MI.cotasDaLinha(a) })));
