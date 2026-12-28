@@ -49,6 +49,7 @@ const titularConta = require('./titularConta');
 const { espelharDoConsentimento } = require('./espelhoContaEmpresa');
 const { filtrarPorCorte } = require('./importarDesde');
 const { escolherCarteiraOrfa } = require('./adocaoCarteiraOf');
+const { unbilledForaDoLimite } = require('./unbilledForaDoLimite');
 
 const PROVIDER = 'polp-celcoin';
 const idCurto = () => Math.random().toString(36).substring(2, 8).toUpperCase();
@@ -3525,6 +3526,42 @@ async function sincronizarConsentimento(consentId, { dias = 90 } = {}) {
         const txs = await celcoin.listarTransacoesCartao(n.externalId, { fromDate });
         const normalizadas = txs.map((t) => normalizeTxCartao(t, hoje));
 
+        // ⚠️ SIMULADO COM PLÁSTICO DE FORA (ver services/unbilledForaDoLimite.js).
+        // O `unbilled_amount` só cobre os plásticos que o `limits[]` lista; o
+        // `used_amount` cobre todos. Parcela futura num plástico ausente prova
+        // que o simulado está inflado (Ricardo, Itaú, 28/12/2026: R$ 13.923,59
+        // numa fatura de R$ 3.187,80). Aí ele é descartado e o saldo vai a 0:
+        // o único leitor do saldo do cartão é o `faturaVista`, que com saldo 0
+        // não entra no ramo do simulado e soma o ciclo + parcelas previstas
+        // (a conta de todo mês futuro). Fatura já publicada não depende disto.
+        // ⚠️ 0, e não "o que falta da publicada": se o cliente paga a anterior
+        // pela Sora antes de o banco publicar o pagamento, aquele valor seria
+        // lido como simulado da fatura seguinte.
+        // ⚠️ SÓ NO ITAÚ, MEDIDO: o Itaú manda cada parcela com a data dela, então
+        // a soma do ciclo é completa e é ela que bate com o app (Ricardo: 2.965,73
+        // + compras do dia = 3.187,80). No Nubank a parcela só chega quando a
+        // fatura é publicada, o ciclo sai a MENOS e trocar o simulado por ele
+        // criaria valor errado (medido em 28/12: 6 cartões Nubank cairiam, um de
+        // 1.517 pra 975). Lá o simulado inflado segue como estava.
+        let simuladoDescartado = false;
+        if (n.faturaSimulada != null && /^itau\b/i.test(semAcento(conexao.instituicao || ''))) {
+          try {
+            const fora = unbilledForaDoLimite(raw.limits, txs, bills);
+            if (fora.valor > 0) {
+              const fa = n.faturaAberta;
+              const publicadaRestante = fa && fa.total != null
+                ? Math.max(0, cent(fa.total - (fa.pago || 0))) : null;
+              n.faturaSimulada = null;
+              n.saldoFatura = 0;
+              simuladoDescartado = true;
+              if (fa) { fa.simulada = null; fa.restante = publicadaRestante; }
+              await upsertWallet(grupoId, userId, n, n.saldoFatura, consentId, { empresarial });
+              relatorio.avisos.push(
+                `${walletNome}: fatura simulada descartada — parcelas futuras de plásticos fora do limite (${fora.plasticos.join(', ')}): ${formatar(fora.valor, moedaDaConta(n))}`);
+            }
+          } catch (e) { console.error('[of/simulado-plastico]', e.message); }
+        }
+
         // `null` quando a leitura FALHA — diferente de [] ("não tem parcelamento").
         // Com null a projeção gravada fica intacta (ver gravarParcelasPrevistas).
         let parcelamentos = null;
@@ -3573,7 +3610,7 @@ async function sincronizarConsentimento(consentId, { dias = 90 } = {}) {
         // try/catch engolia e o cartão saía do sync como { erro: ... }.
         let estimada = null;
         const temSimulada = n.faturaSimulada != null;
-        if (!temSimulada && !(n.faturaAberta && n.faturaAberta.total > 0)) {
+        if (!temSimulada && !simuladoDescartado && !(n.faturaAberta && n.faturaAberta.total > 0)) {
           // Parcela a vencer = transação com data no FUTURO. Medida, nunca
           // projetada (projetar já deu 6.379 onde o real era 2.504).
           const futuras = cent((txs || []).reduce((s, t) => {

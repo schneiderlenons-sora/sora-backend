@@ -173,6 +173,67 @@ function simuladoEhOLimiteUsado(cartao, st, previstas = null) {
   return depois > 0 && nesta + depois <= usado + 1;
 }
 
+/**
+ * O simulado SEM a fatura anterior que fechou e ainda não foi paga.
+ *
+ * ⚠️ O LIMITE USADO CONTA A FATURA FECHADA ATÉ ELA SER PAGA. O simulado nasce de
+ * `used_amount − unbilled_amount` (ver `faturaPorLimite` no sync), então entre o
+ * FECHAMENTO de uma fatura e o PAGAMENTO dela ele traz as duas: a fechada e a
+ * que está correndo. A regra de ouro foi medida com a anterior já paga.
+ *
+ * CASO REAL (Ricardo, Itaú, 28/12/2026): fatura de janeiro fechada em 25/12 e
+ * vencendo 04/01, R$ 6.573,64 em aberto. Fevereiro aparecia com R$ 13.923,59
+ * contra R$ 3.187,80 no app do banco. Medido em 47 cartões no mesmo dia: 17
+ * estavam nessa janela; descontada a anterior, 15 caem no que o ciclo soma —
+ * um Nubank de R$ 2.965,44 vai a 745,91 com o ciclo somando 745,99.
+ *
+ * ⚠️ SÓ VALE PRO SIMULADO DO LIMITE USADO. Sem `of_limite_usado` (Mercado Pago)
+ * o número vem do campo legado do banco, que é só a fatura em andamento: lá a
+ * anterior NÃO está dentro, e descontá-la zeraria uma fatura certa (medido:
+ * simulados de 499,54 e 10.400 com anteriores de 561,75 e 12.884,28).
+ *
+ * ⚠️ PISO: as compras que NÓS vemos no ciclo (líquidas do que já foi pago). O
+ * limite usado contém essas linhas, então o simulado da fatura em andamento não
+ * pode ficar abaixo delas. Se ficar, o desconto tirou dinheiro que não estava lá
+ * (o banco já liberou o limite da anterior e o pagamento ainda não chegou à
+ * Sora) — aí nenhum dos dois números é confiável e a tela cai no ciclo.
+ *
+ * Devolve o simulado que sobra; 0 = não usar o simulado (a tela cai no ciclo).
+ * Sem anterior em aberto devolve o simulado intacto: nada muda pra ninguém.
+ * Eval: evals/simuladoAnterior.eval.js
+ */
+function simuladoSemAAnterior(simulado, usado, emAbertoAnterior, pisoDasLinhas = 0) {
+  const s = cent(simulado), a = cent(emAbertoAnterior);
+  if (!(Number(usado) > 0) || !(a > 0.005)) return s;
+  // Se a anterior nem cabe no limite usado, ela já não está nele.
+  if (a > cent(usado) + 0.01) return s;
+  const liquido = Math.max(0, cent(s - a));
+  if (liquido < cent(pisoDasLinhas) - 1) return 0;
+  return liquido;
+}
+
+/**
+ * Quanto falta pagar da fatura PUBLICADA imediatamente anterior a `competencia`
+ * — a mesma conta do ramo 1, pra ela, então é o "restante" que a tela mostra
+ * naquela fatura. 0 quando não há anterior vizinha publicada ou a leitura falha.
+ */
+async function emAbertoDaAnterior(cartao, faturas, competencia, st, deps) {
+  try {
+    const anterior = (faturas || [])
+      .filter((f) => f && f.competencia < competencia && f.total != null && f.fechamento)
+      .sort((a, b) => b.competencia.localeCompare(a.competencia))[0];
+    if (!anterior || competenciaVizinhaDe(cartao, anterior.competencia) !== competencia) return 0;
+    if (st && st.ciclo && st.ciclo.ini && !(String(anterior.fechamento).slice(0, 10) < st.ciclo.ini)) return 0;
+    const porData = pagoPorCompetencia(cartao, faturas, anterior.competencia);
+    const pagoBanco = porData == null ? cent(anterior.pago || 0) : porData;
+    const nossos = await (deps.pagamentosDaFatura || pagamentosDaFatura)(cartao.id, anterior.competencia);
+    const pago = pagoDaPublicada(pagoBanco, nossos, anterior.fechamento);
+    return Math.max(0, cent(cent(anterior.total) - pago));
+  } catch {
+    return 0;
+  }
+}
+
 /** { nesta, depois } das parcelas previstas; só lê quando muda a decisão. */
 async function previstasPraTrava(cartao, competencia, st, deps) {
   if (cent(st && st.fatura) > 0) return null;
@@ -258,6 +319,7 @@ async function valorExibido(cartaoIn, competencia, st, deps = {}) {
   let fatura = st.fatura, pago = st.pago, restante = st.restante;
   let fonte = 'ciclo';                       // de onde saiu o número (diagnóstico)
   let pagamentosLidos = null;                // lidos no ramo 1 → reaproveitados no fim
+  let simuladoLiquido = null;                // ramo 2: o simulado sem a anterior em aberto
 
   // ⚠️ CARTÃO SOLTO DO BANCO (migration 229): a fatura que o banco FECHOU segue
   // valendo pelo número dele, mesmo com o cartão já manual. Trocar pela nossa
@@ -301,6 +363,11 @@ async function valorExibido(cartaoIn, competencia, st, deps = {}) {
       ehOF && typeof cartao.saldo === 'number' && cartao.saldo < 0
       && competencia === (competenciaDoSimulado(cartao, faturas) || competenciaAtual(cartao))
       && !simuladoEhOLimiteUsado(cartao, st, await previstasPraTrava(cartao, competencia, st, deps))
+      // Tirada a fatura anterior que ainda ocupa o limite, sobrou alguma coisa
+      // desta? Se não sobrou, o simulado não diz nada sobre ela → ramo 3.
+      && (simuladoLiquido = simuladoSemAAnterior(-cartao.saldo, cartao.of_limite_usado,
+        await emAbertoDaAnterior(cartao, faturas, competencia, st, deps),
+        cent((st.fatura || 0) - (st.pago || 0)))) > 0.005
     ) {
       // ⚠️ O SIMULADO MANDA SOZINHO — NÃO SOMAR NADA EM CIMA DELE.
       //
@@ -319,7 +386,7 @@ async function valorExibido(cartaoIn, competencia, st, deps = {}) {
       //
       // A regra: o banco é a FONTE. A projeção não corrige a fonte, ela só
       // preenche onde a fonte não existe (ramo 3, abaixo).
-      const simulado = cent(-cartao.saldo);
+      const simulado = simuladoLiquido;
 
       // ── EXCEÇÃO MEDIDA: pagamento no ciclo que o simulado não conhece ────
       //
@@ -464,4 +531,4 @@ async function statusDoManual(grupoId, cartao, competencia) {
   return { ...st, fatura, pago, restante };
 }
 
-module.exports = { statusDoManual, valorExibido, pagoDaPublicada, abatimentosDoCiclo, instituicaoEhMercadoPago, ehMercadoPago, cent };
+module.exports = { statusDoManual, valorExibido, pagoDaPublicada, abatimentosDoCiclo, instituicaoEhMercadoPago, ehMercadoPago, cent, simuladoSemAAnterior };
