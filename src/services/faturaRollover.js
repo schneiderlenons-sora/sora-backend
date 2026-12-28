@@ -549,12 +549,55 @@ async function registrarPagamentosDoOF(grupoId, cartao) {
     }
     if (!novos.length) return 0;
 
-    const { error } = await supabase.from('pagamentos_fatura').insert(novos);
+    // ⚠️ RELIGA EM VEZ DE DUPLICAR (dez/2026, caso Bruno). Quando o banco
+    // regrava a transação com id novo (reprocesso, reconexão), a cópia velha é
+    // apagada e o pagamento dela fica com `transacao_id` null (FK set null). A
+    // cópia nova gerava OUTRO pagamento igual → fatura paga duas vezes (2
+    // casos medidos na base). Agora o órfão de mesmo cartão, competência,
+    // valor e dia é religado à transação nova. Ver planejarPagamentosOF.
+    let inserir = novos;
+    try {
+      const { data: orfaos } = await supabase.from('pagamentos_fatura')
+        .select('id, competencia, valor, data').eq('cartao_id', cartao.id).is('transacao_id', null);
+      const plano = planejarPagamentosOF(novos, orfaos || []);
+      inserir = plano.inserir.slice();
+      for (const { id, transacao_id } of plano.religar) {
+        const { error: eR } = await supabase.from('pagamentos_fatura')
+          .update({ transacao_id }).eq('id', id).is('transacao_id', null);
+        // Não religou: entra como novo, exatamente como era antes.
+        if (eR) inserir.push(novos.find((n) => n.transacao_id === transacao_id));
+      }
+    } catch { inserir = novos; }
+    if (!inserir.length) return novos.length;
+
+    const { error } = await supabase.from('pagamentos_fatura').insert(inserir);
     if (error) return 0;                     // migration 096 pendente, p.ex.
     return novos.length;
   } catch { return 0; }
 }
 
+/**
+ * Dos pagamentos que o banco trouxe, quais RELIGAM um órfão (pagamento cuja
+ * transação foi apagada) e quais entram novos. Pura (eval: pagamentosOF).
+ * Casa 1-a-1 por competência + valor (centavo) + dia.
+ */
+function planejarPagamentosOF(novos, orfaos) {
+  const chave = (p) => `${p.competencia}|${Math.round(Number(p.valor) * 100)}|${String(p.data).slice(0, 10)}`;
+  const livres = new Map();
+  for (const o of orfaos || []) {
+    const k = chave(o);
+    (livres.get(k) || livres.set(k, []).get(k)).push(o.id);
+  }
+  const religar = [], inserir = [];
+  for (const n of novos || []) {
+    const fila = livres.get(chave(n));
+    if (fila && fila.length) religar.push({ id: fila.shift(), transacao_id: n.transacao_id });
+    else inserir.push(n);
+  }
+  return { religar, inserir };
+}
+
+module.exports.planejarPagamentosOF = planejarPagamentosOF;
 module.exports.competenciaDoPagamento = competenciaDoPagamento;
 module.exports.registrarPagamentosDoOF = registrarPagamentosDoOF;
 module.exports.pagamentosDaFatura = pagamentosDaFatura;

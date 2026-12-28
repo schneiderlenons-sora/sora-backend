@@ -55,3 +55,43 @@ console.log('  ok');
 
 console.log(`\n${falhas.length ? `${falhas.length} FALHA(S) ❌` : 'tudo passou ✅'}`);
 if (falhas.length) { falhas.forEach((f) => console.log('  · ' + f)); process.exit(1); }
+
+// ── As duas travas que tornam a adoção segura (dez/2026) ─────────────────────
+const { faturasSubstituidas } = require('../src/services/faturasBanco');
+const { planejarPagamentosOF } = require('../src/services/faturaRollover');
+const falhas2 = [];
+const ok2 = (cond, msg) => { if (!cond) falhas2.push(msg); };
+
+console.log('── 7. fatura com id novo substitui a velha da MESMA competência ──');
+const guardadas = [
+  { of_bill_id: 'velha-11', competencia: '2026-11' },
+  { of_bill_id: 'velha-12', competencia: '2026-12' },
+  { of_bill_id: 'velha-2025-10', competencia: '2025-10' },
+];
+const lote = [{ of_bill_id: 'nova-11', competencia: '2026-11' }, { of_bill_id: 'nova-12', competencia: '2026-12' }];
+const sai = faturasSubstituidas(guardadas, lote);
+ok2(sai.length === 2 && sai.includes('velha-11') && sai.includes('velha-12'), '⚠️ as duas velhas cobertas saem');
+ok2(!sai.includes('velha-2025-10'), 'histórico que o banco não manda mais FICA');
+ok2(faturasSubstituidas([{ of_bill_id: 'a', competencia: '2026-03' }, { of_bill_id: 'b', competencia: '2026-03' }],
+  [{ of_bill_id: 'a', competencia: '2026-03' }, { of_bill_id: 'b', competencia: '2026-03' }]).length === 0,
+  '⚠️ banco mandando DUAS faturas no mês (43 casos): não apaga nenhuma');
+ok2(faturasSubstituidas(guardadas, []).length === 0, 'lote vazio não apaga nada');
+console.log('  ok');
+
+console.log('── 8. pagamento de fatura: religa o órfão em vez de duplicar ──');
+const novosPg = [
+  { competencia: '2026-12', valor: 5288.57, data: '2026-12-09', transacao_id: 'tx-nova-12' },
+  { competencia: '2026-11', valor: 3630.1, data: '2026-11-09', transacao_id: 'tx-nova-11' },
+];
+const p1 = planejarPagamentosOF(novosPg, [{ id: 'pg-orfao-12', competencia: '2026-12', valor: 5288.57, data: '2026-12-09' }]);
+ok2(p1.religar.length === 1 && p1.religar[0].id === 'pg-orfao-12' && p1.religar[0].transacao_id === 'tx-nova-12', '⚠️ órfão igual é religado');
+ok2(p1.inserir.length === 1 && p1.inserir[0].transacao_id === 'tx-nova-11', 'sem órfão, entra novo');
+const p2 = planejarPagamentosOF([novosPg[0], { ...novosPg[0], transacao_id: 'tx-outra' }],
+  [{ id: 'o1', competencia: '2026-12', valor: 5288.57, data: '2026-12-09' }]);
+ok2(p2.religar.length === 1 && p2.inserir.length === 1, '1 órfão religa 1 só (casamento 1-a-1)');
+ok2(planejarPagamentosOF(novosPg, [{ id: 'x', competencia: '2026-12', valor: 5288.56, data: '2026-12-09' }]).religar.length === 0, 'centavo diferente não religa');
+ok2(planejarPagamentosOF(novosPg, [{ id: 'x', competencia: '2026-12', valor: 5288.57, data: '2026-12-10' }]).religar.length === 0, 'dia diferente não religa');
+console.log('  ok');
+
+console.log(`\n${falhas2.length ? `${falhas2.length} FALHA(S) ❌ nas travas` : 'travas: tudo passou ✅'}`);
+if (falhas2.length) { falhas2.forEach((f) => console.log('  · ' + f)); process.exit(1); }

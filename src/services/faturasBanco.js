@@ -86,6 +86,27 @@ function normalizarBill(bill) {
 }
 
 /**
+ * As faturas GUARDADAS que o banco substituiu: mesma competência de uma fatura
+ * do lote, mas um `of_bill_id` que o lote não traz mais.
+ *
+ * ⚠️ RECONEXÃO (dez/2026, caso Bruno): consentimento novo = ids NOVOS pras
+ * mesmas faturas. Com a carteira antiga adotada (adocaoCarteiraOf.js), as
+ * faturas velhas ficariam ao lado das novas — duas linhas na mesma competência,
+ * e `faturaDaCompetencia` (maybeSingle) devolveria null: a tela perderia o valor.
+ *
+ * Só apaga em competência que o lote COBRE: fatura antiga de mês que o banco
+ * não manda mais (histórico além da janela) fica. E não toca quando o lote traz
+ * duas faturas pro mesmo mês — isso é do banco (43 casos medidos), não daqui.
+ */
+function faturasSubstituidas(guardadas, linhas) {
+  const ids = new Set((linhas || []).map((l) => l.of_bill_id));
+  const comps = new Set((linhas || []).map((l) => l.competencia));
+  return (guardadas || [])
+    .filter((g) => g && comps.has(g.competencia) && !ids.has(g.of_bill_id))
+    .map((g) => g.of_bill_id);
+}
+
+/**
  * Grava/atualiza no banco todas as faturas publicadas do cartão.
  *
  * @returns {Promise<number>} quantas faturas ficaram registradas
@@ -110,7 +131,20 @@ async function salvarFaturas(grupoId, cartaoId, bills) {
       ({ error } = await supabase.from('of_faturas')
         .upsert(semNovo, { onConflict: 'cartao_id,of_bill_id' }));
     }
-    return error ? 0 : linhas.length;   // erro = migration 118 pendente
+    if (error) return 0;                 // erro = migration 118 pendente
+
+    // Fatura que o banco trocou de id (reconexão): sai a velha da competência.
+    // Best-effort — se falhar, fica como era antes desta regra.
+    try {
+      const { data: guardadas } = await supabase.from('of_faturas')
+        .select('of_bill_id, competencia').eq('cartao_id', cartaoId);
+      const velhas = faturasSubstituidas(guardadas, linhas);
+      if (velhas.length) {
+        await supabase.from('of_faturas').delete().eq('cartao_id', cartaoId).in('of_bill_id', velhas);
+        console.log(`[of/faturas] ${velhas.length} fatura(s) substituída(s) pelo banco no cartão ${cartaoId}`);
+      }
+    } catch { /* fica a linha velha; nada além disso muda */ }
+    return linhas.length;
   } catch { return 0; }
 }
 
@@ -219,4 +253,5 @@ function competenciaDoSimulado(cartao, faturas) {
 module.exports = {
   normalizarBill, salvarFaturas, faturasDoCartao, faturaDaCompetencia,
   competenciaDoSimulado, pagoDaBill, pagamentosDaBill, pagoPorCompetencia, money, cent,
+  faturasSubstituidas,
 };
