@@ -468,7 +468,23 @@ router.put('/:id', auth, exigirPermissao('admin', 'escrita'), async (req, res) =
       } catch { /* segue */ }
     }
 
-    res.json({ ...data, renomeada: renomeando || undefined, transacoes_movidas: movidas || undefined });
+    // Trocou os dias de um cartão manual: as parcelas das faturas abertas e
+    // futuras mantêm a distância em faturas que tinham (uma por fatura, no caso
+    // comum). Sem isto a fatura de transição pegava duas parcelas da mesma
+    // compra (Arisson, 28/12/2026). Depois do rename: lê pelo nome novo.
+    let parcelasMovidas = 0;
+    const diasMudaram = data && data.tipo === 'Crédito' && !data.of_conta_id
+      && (Number(data.dia_fechamento) !== Number(atual.dia_fechamento) || Number(data.dia_vencimento) !== Number(atual.dia_vencimento));
+    if (diasMudaram) {
+      try {
+        const r = await require('../services/parcelasNaFatura')
+          .redistribuirParcelas({ supabase, grupoId, cartao: data, antes: atual, hoje: hojeSP() });
+        if (r.erro) console.error('[wallets PUT] parcelas não redistribuídas:', r.erro);
+        parcelasMovidas = r.movidas || 0;
+      } catch (e) { console.error('[wallets PUT] parcelas não redistribuídas:', e.message); }
+    }
+
+    res.json({ ...data, renomeada: renomeando || undefined, transacoes_movidas: movidas || undefined, parcelas_movidas: parcelasMovidas || undefined });
   } catch (err) { res.status(500).json({ erro: err.message }); }
 });
 
