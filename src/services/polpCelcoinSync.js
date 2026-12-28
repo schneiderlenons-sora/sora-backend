@@ -48,6 +48,7 @@ const { nomeDaContaOf, conexaoEmpresarial } = require('./nomeContaOf');
 const titularConta = require('./titularConta');
 const { espelharDoConsentimento } = require('./espelhoContaEmpresa');
 const { filtrarPorCorte } = require('./importarDesde');
+const { escolherCarteiraOrfa } = require('./adocaoCarteiraOf');
 
 const PROVIDER = 'polp-celcoin';
 const idCurto = () => Math.random().toString(36).substring(2, 8).toUpperCase();
@@ -2382,8 +2383,39 @@ async function upsertWallet(grupoId, userId, n, saldo, consentId, opcoes = {}) {
   // ainda não rodou, um select POR NOME de coluna falha inteiro — `ja` viria
   // null e o sync criaria uma carteira NOVA, duplicando o cartão do usuário.
   // Com '*', a coluna ausente simplesmente não vem e o `if` abaixo é falso.
-  const { data: ja } = await supabase.from('wallets')
+  let { data: ja } = await supabase.from('wallets')
     .select('*').eq('grupo_id', grupoId).eq('of_conta_id', n.externalId).maybeSingle();
+
+  // ⚠️ RECONEXÃO: ids novos pra MESMA conta. Sem isto o sync criava outra
+  // carteira ("Nubank (OF)") e o histórico entrava em dobro — ver
+  // services/adocaoCarteiraOf.js. A carteira antiga, com o que o cliente
+  // editou, passa a seguir a conexão nova e cai no ramo `ja` abaixo.
+  // Falhar aqui não pode derrubar o sync: segue o caminho antigo.
+  if (!ja && consentId) {
+    try {
+      const [{ data: carteiras }, { data: conexoes }] = await Promise.all([
+        supabase.from('wallets').select('*').eq('grupo_id', grupoId).eq('of_provider', PROVIDER)
+          .not('of_conta_id', 'is', null),
+        supabase.from('of_conexoes').select('external_id').eq('grupo_id', grupoId),
+      ]);
+      const orfa = conexoes ? escolherCarteiraOrfa({
+        carteiras: carteiras || [], nome, tipo: n.tipo,
+        ultimos4: n.extras && n.extras.ultimos4, externalId: n.externalId, consentId,
+        provider: PROVIDER, consentsVivos: conexoes.map((c) => c.external_id),
+      }) : null;
+      if (orfa) {
+        const { error } = await supabase.from('wallets')
+          .update({ of_conta_id: n.externalId, of_consent_id: consentId }).eq('id', orfa.id);
+        if (!error) {
+          console.log(`[of/reconexao] "${orfa.nome}" adotada pela conexão nova (${orfa.of_conta_id} → ${n.externalId})`);
+          ja = { ...orfa, of_conta_id: n.externalId, of_consent_id: consentId };
+        }
+      }
+    } catch (e) {
+      console.warn('[of/reconexao] adoção falhou, segue criando:', e && e.message);
+    }
+  }
+
   if (ja) {
     // ⚠️ Data corrigida À MÃO tem a palavra final (migration 114). O banco às
     // vezes está errado: o Mercado Pago publica "fecha 12 / vence 17" em TODAS
