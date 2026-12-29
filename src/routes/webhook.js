@@ -481,6 +481,8 @@ async function processarMensagem({ phone, mensagem, imageUrl, legendaImg, docInf
         return;
       }
       data = ocr; // { acao: 'salvar', tipo, valor, categoria, observacao }
+      // Legenda "convênio, vence dia 10" → conta a pagar (services/pagarDepois.js).
+      if (legendaImg) data.legendaPrazo = legendaImg;
       // Usa o nome do estabelecimento como contexto pra refinar categoria
       // (ex: nota da "Shein" → subcategoria Shein no handler de transações)
       if (ocr.observacao) mensagem = ocr.observacao;

@@ -12,6 +12,9 @@ const { analisarGastos } = require('../services/ia');
 const APP_URL_TX = process.env.NEXT_PUBLIC_APP_URL || 'https://forsora.com';
 const SORA_CAPA_TX = process.env.SORA_CAPA_URL || `${APP_URL_TX}/sora-capa.png`;
 const { criarPendente, buscarPendente, removerPendente } = require('../services/pendentes');
+// "Comprei agora, pago depois" (convênio/fiado/vence dia X): ver o SALVAR.
+const { detectarPagarDepois, limparPrazo, fmtDiaMes } = require('../services/pagarDepois');
+const hojeSPtx = () => new Date().toLocaleDateString('en-CA', { timeZone: 'America/Sao_Paulo' });
 const { categorizarDescricao } = require('../services/categorizar');
 // Sugestões 002 e 003 de cliente (Fábio, 05/10/2026): a descrição aparece na
 // confirmação, e com a grafia que a pessoa escreveu.
@@ -417,7 +420,36 @@ module.exports = async function handleTransacoes(data, ctx) {
 
     // Data da transação — pode ser anterior ("gastei 120 na adidas ontem").
     // dataTx (parser local) ou data (IA): 'YYYY-MM-DD'. Sem isso → hoje.
-    const dataIso = data.dataTx || data.data || null;
+    // ── PAGAR DEPOIS (Ademir, 29/12/2026) ─────────────────────────────────
+    // Convênio, fiado, a prazo, "vence dia 10": o gasto nasce como CONTA A
+    // PAGAR (pago:false, data = vencimento) e o saldo não anda — a mesma
+    // regra do painel pra data futura. Na FOTO a frase vem da legenda
+    // (data.legendaPrazo, posto pelo webhook); no texto, da mensagem. Sem o
+    // dia, pergunta (pendente 'vencimento_pagar_depois', handlers/pendentes).
+    // Regra e gatilhos em services/pagarDepois.js (eval:pagar-depois).
+    let prazo = null;
+    if (data.tipo === 'Gasto' && !data.jaPago) {
+      prazo = data.pagarDepois || detectarPagarDepois(
+        data.legendaPrazo != null ? data.legendaPrazo : mensagem,
+        { hoje: hojeSPtx(), legenda: data.legendaPrazo != null });
+    }
+    if (prazo?.semDia && user?.id) {
+      const { legendaPrazo: _l, pagarDepois: _p, ...semPrazo } = data;
+      await criarPendente({
+        userId: user.id,
+        tipoPergunta: 'vencimento_pagar_depois',
+        contexto: { data: semPrazo, mensagem },
+        expiresInMin: 60,
+      });
+      await enviarTexto(phone,
+        `🗓️ Vou anotar ${fmt(valor)}${data.categoria ? ` em ${data.categoria}` : ''} como *conta a pagar*, sem tirar do seu saldo agora.\n\n` +
+        `*Qual dia vence?* Ex.: \`dia 10\`\n\n` +
+        'Se já pagou, responda *já paguei*.');
+      return;
+    }
+    const pendenteAte = prazo?.vencimento || null;
+    if (pendenteAte && data.observacao) data.observacao = limparPrazo(data.observacao) || data.observacao;
+    const dataIso = pendenteAte || data.dataTx || data.data || null;
     const dataTsISO = dataIso ? new Date(dataIso + 'T12:00:00.000Z').toISOString() : new Date().toISOString();
     const dataFmt = new Date(dataTsISO).toLocaleDateString('pt-BR', { timeZone: 'America/Sao_Paulo' });
 
@@ -474,7 +506,8 @@ module.exports = async function handleTransacoes(data, ctx) {
 
     // Texto limpo (sem o nome da conta resolvida + "débito/crédito/pix/dinheiro")
     // usado pra categorizar E pra virar a descrição.
-    const textoCat = limparReferenciaConta(ctx.mensagem || data.observacao || '', carteiraNome);
+    const textoCat = limparReferenciaConta(
+      (pendenteAte ? limparPrazo(ctx.mensagem || '') : ctx.mensagem) || data.observacao || '', carteiraNome);
 
     // Refina categoria pelas categorias/subcategorias reais do grupo
     // (ex: subcategoria "Shein"). Só sobrescreve se achar algo melhor que Outros.
@@ -612,7 +645,7 @@ module.exports = async function handleTransacoes(data, ctx) {
       // "50 no zé delivery" como "bebida"), sobra a inicial maiúscula.
       observacao:   grafiaOriginal(data.observacao, mensagem),
       carteira_nome: carteiraNome,
-      pago:         true,
+      pago:         !pendenteAte,   // conta a pagar não sai do saldo (ver PAGAR DEPOIS)
       data:         dataTsISO
     };
     // Só em conta estrangeira. Sem a 144 as colunas não existem, e o retry
@@ -643,18 +676,21 @@ module.exports = async function handleTransacoes(data, ctx) {
     if (wallet) {
       // ⚠️ NATIVO, não BRL: gastar 200 kr tira 200 do saldo da conta em
       // coroa, não os R$ 110 que isso vale hoje. Mesma regra da rota.
-      await moverSaldo(wallet, (campoMoeda.valor_moeda ?? campoMoeda.valor) * mult);
+      // Conta a pagar (PAGAR DEPOIS) não mexe no saldo: só o "Paguei" mexe.
+      if (!pendenteAte) await moverSaldo(wallet, (campoMoeda.valor_moeda ?? campoMoeda.valor) * mult);
     } else if (carteiraNome === 'Dinheiro') {
       await supabase.from('wallets').upsert({
         grupo_id: grupoId, nome: 'Dinheiro', tipo: 'Dinheiro',
-        saldo: (campoMoeda.valor_moeda ?? campoMoeda.valor) * mult
+        saldo: pendenteAte ? 0 : (campoMoeda.valor_moeda ?? campoMoeda.valor) * mult
       }, { onConflict: 'grupo_id,nome' });
     }
 
     // Verifica limites — por categoria (subcategoria conta pro pai) + geral
-    if (data.tipo === 'Gasto') {
+    if (data.tipo === 'Gasto' && !pendenteAte) {
       await verificarLimite(grupoId, phone, user);
     }
+    const anoteiTxt = `✅ Anotei ${valorTxt} em ${data.categoria || 'Outros'}` +
+      (pendenteAte ? ` como *conta a pagar* em ${fmtDiaMes(pendenteAte)} (não saiu do saldo)` : '') + '.';
 
     const emoji = emojiPara(data.categoria, await arvoreDoGrupo(grupoId), emojiDaCat);
     const tipo  = data.tipo === 'Gasto' ? '🟥 Despesa' : '🟩 Receita';
@@ -662,7 +698,7 @@ module.exports = async function handleTransacoes(data, ctx) {
     // ── CASO 4: sem contas — orienta criar ────────────────────────
     if (carteiraNome === 'Dinheiro' && !precisaPerguntar && contasAtivas.length === 0) {
       const msg =
-        `✅ Anotei ${valorTxt} em ${data.categoria || 'Outros'}.\n\n` +
+        `${anoteiTxt}\n\n` +
         `⚠️ Você ainda não tem contas cadastradas, então registrei em *Dinheiro*.\n\n` +
         `🏦 *Crie suas contas* pra eu organizar direito.\n` +
         `Recomendo criar pelo painel (botão abaixo), onde dá pra escolher o tipo (corrente, poupança, crédito).\n\n` +
@@ -694,9 +730,9 @@ module.exports = async function handleTransacoes(data, ctx) {
 
       // Intro diferente quando o user CITOU uma conta que não bateu com nenhuma.
       const intro = contaCitadaNaoResolvida
-        ? `✅ Anotei ${valorTxt} em ${data.categoria || 'Outros'}.\n\n` +
+        ? `${anoteiTxt}\n\n` +
           `🤔 Não encontrei a conta que você mencionou entre as suas.`
-        : `✅ Anotei ${valorTxt} em ${data.categoria || 'Outros'}.`;
+        : anoteiTxt;
 
       const msg =
         `${intro}\n\n` +
@@ -738,14 +774,15 @@ module.exports = async function handleTransacoes(data, ctx) {
     // informaria nada e só alongaria a mensagem.
     const linhaDesc = linhaDescricao(txCriada?.observacao, data.categoria);
     const msg =
-      `✅ *Transação registrada!*\n\n` +
+      (pendenteAte ? `✅ *Conta a pagar registrada!*\n\n` : `✅ *Transação registrada!*\n\n`) +
       `🔑 ID: \`${idCurto}\`\n` +
       (linhaDesc ? `${linhaDesc}\n` : '') +
       `${emoji} Categoria: ${data.categoria}\n` +
       `💸 Valor: ${valorTxt}\n` +
       `🔄 Tipo: ${tipo}\n` +
       `🏦 Conta: ${carteiraNome}\n` +
-      `📅 Data: ${dataFmt}${notaReceita}` +
+      `📅 ${pendenteAte ? 'Vence' : 'Data'}: ${dataFmt}${notaReceita}` +
+      (pendenteAte ? `\n\n💡 Não saiu do seu saldo. Quando pagar, toque em *Paguei* em *Previstos → Contas*, no painel.` : '') +
       (contaDoBanco ? `\n\n${avisoContaDoBanco(carteiraNome)}` : '') + `\n\n` +
       `❌ Para desfazer: *excluir transação ${idCurto}*\n` +
       // ⚠️ Ensina a CORRIGIR no mesmo formato do "excluir" (relato Fábio,
@@ -807,7 +844,7 @@ module.exports = async function handleTransacoes(data, ctx) {
     }
 
     // Importado que não entrou no saldo (215) troca de conta sem mexer nele.
-    const mult = tx.fora_do_saldo === true ? 0 : tx.tipo === 'Gasto' ? -1 : 1;
+    const mult = tx.fora_do_saldo === true || tx.pago === false ? 0 : tx.tipo === 'Gasto' ? -1 : 1;
 
     // Reverte saldo da carteira antiga
     const { data: walletAntiga } = await supabase
@@ -890,7 +927,7 @@ module.exports = async function handleTransacoes(data, ctx) {
     const ehTransf = tx.tipo === 'Transferência';
     if (ehTransf) await require('../services/transferenciaConta').aplicarNosSaldos(grupoId, tx, null);
     const mult = tx.tipo === 'Gasto' ? 1 : -1;
-    const { data: wallet } = ehTransf || tx.fora_do_saldo === true ? { data: null } : await supabase
+    const { data: wallet } = ehTransf || tx.fora_do_saldo === true || tx.pago === false ? { data: null } : await supabase
       .from('wallets').select('id, saldo, of_conta_id')
       .eq('grupo_id', grupoId).ilike('nome', tx.carteira_nome).single();
 
@@ -911,7 +948,7 @@ module.exports = async function handleTransacoes(data, ctx) {
       } catch { /* tolerante */ }
     }
 
-    await enviarTexto(phone, `🗑️ Transação *${tx.id_curto}* removida.${tx.fora_do_saldo === true ? ' O saldo não muda: ela veio de uma importação que não tinha somado nele.' : ' Saldo ajustado.'}`);
+    await enviarTexto(phone, `🗑️ Transação *${tx.id_curto}* removida.${tx.fora_do_saldo === true ? ' O saldo não muda: ela veio de uma importação que não tinha somado nele.' : tx.pago === false ? ' O saldo não muda: ela ainda não tinha sido paga.' : ' Saldo ajustado.'}`);
     return;
   }
 

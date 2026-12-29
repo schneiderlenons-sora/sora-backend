@@ -80,7 +80,8 @@ async function moverCarteira(txId, novaCarteiraNome, grupoId) {
   const moedaAntiga = tx.moeda ? normalizarMoedaMv(tx.moeda) : baseMv;
   const mudouMoeda = moedaAntiga !== moedaNova;
 
-  const mult = tx.tipo === 'Gasto' ? -1 : 1;
+  // Pendente (pago:false) nunca saiu do saldo: trocar de conta não mexe em saldo.
+  const mult = tx.pago === false ? 0 : tx.tipo === 'Gasto' ? -1 : 1;
 
   // Reverte saldo da carteira antiga
   const { data: walletAntiga } = await supabase
@@ -230,6 +231,29 @@ async function resolverPendente(pendente, mensagem, ctx) {
   }
 
   // ─── ROLAR FATURA (rollover do cartão, migration 096) ──────────
+  // ── "Qual dia vence?" do PAGAR DEPOIS (handlers/transacoes.js) ──────────
+  // Resposta com dia → lança como conta a pagar; "já paguei" → lança como
+  // gasto pago comum; "cancela" → não lança. Outra coisa → segue o fluxo.
+  if (pendente.tipo_pergunta === 'vencimento_pagar_depois') {
+    const { respostaDoDia } = require('../services/pagarDepois');
+    const hoje = new Date().toLocaleDateString('en-CA', { timeZone: 'America/Sao_Paulo' });
+    const r = respostaDoDia(msg, hoje);
+    if (!r) return false;
+    await removerPendente(pendente.id);
+    if (r.cancelar) {
+      await enviarTexto(phone, '👍 Tudo bem, não anotei essa compra.');
+      return true;
+    }
+    const { data: dados, mensagem: msgOriginal } = pendente.contexto || {};
+    if (!dados) {
+      await enviarTexto(phone, '⚠️ Não achei mais essa compra. Me manda de novo, por favor.');
+      return true;
+    }
+    const extra = r.jaPago ? { jaPago: true } : { pagarDepois: { vencimento: r.vencimento } };
+    await require('./transacoes')({ ...dados, ...extra }, { phone, grupoId, user, mensagem: msgOriginal || '' });
+    return true;
+  }
+
   if (pendente.tipo_pergunta === 'rolar_fatura') {
     const { rollover_id, cartao_nome } = pendente.contexto || {};
     // ⚠️ Passar a fatura pra frente é ESCOLHA da pessoa (nov/2026) — não existe
