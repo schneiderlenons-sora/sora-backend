@@ -1269,7 +1269,7 @@ cron.schedule('*/15 * * * *', async () => {
       let marco = null, avisadoEm = null, perfil = null;
       try {
         const { data, error } = await supabase.from('users')
-          .select('phone, email, of_excedente_desde, of_excedente_avisado')
+          .select('phone, email, of_excedente_desde, of_excedente_avisado, of_assinatura_id, of_conexoes_pagas')
           .eq('id', userId).maybeSingle();
         if (error) continue;       // sem a 179 o job não age — nunca desliga às cegas
         perfil = data;
@@ -1315,7 +1315,25 @@ cron.schedule('*/15 * * * *', async () => {
         const horas = marco ? r.horasRestantes : PRAZO_HORAS;
         const quantas = r.excedente === 1 ? '1 banco conectado' : `${r.excedente} bancos conectados`;
         const quando = horas >= 24 ? `${Math.floor(horas / 24)} dia${horas >= 48 ? 's' : ''}` : `${horas}h`;
-        const texto = [
+        // ⚠️ CARTÃO RECUSADO NÃO É "ALÉM DO PLANO" (thicoroe e Tatiane, 29/12/2026).
+        // A renovação mensal da conexão extra falhou: o webhook zera
+        // `of_conexoes_pagas`, mas a assinatura continua (`of_assinatura_id`) e o
+        // Stripe ainda tenta de novo. O texto antigo mandava "contratar a conexão
+        // extra" a quem JÁ contratou — e o que resolve é trocar o cartão. Mesmo
+        // sinal que a aba Open Finance usa pra mostrar "Gerenciar cobrança".
+        const pagamentoFalhou = !!perfil?.of_assinatura_id && !(Number(perfil?.of_conexoes_pagas) > 0);
+        const desligada = r.excedente === 1 ? 'a conexão será desligada' : 'as conexões serão desligadas';
+        const texto = pagamentoFalhou ? [
+          `Oi! Um aviso sobre o Open Finance da sua conta.`,
+          '',
+          `O pagamento da sua conexão de banco não passou.`,
+          '',
+          `Atualize o cartão em "Gerenciar cobrança" pra não perder a conexão. O histórico já importado continua na Sora.`,
+          '',
+          `Se nada mudar, em ${quando} ${desligada}.`,
+          '',
+          'https://www.forsora.com/open-finance',
+        ].join('\n') : [
           `Oi! Um aviso sobre o Open Finance da sua conta.`,
           '',
           `Você tem ${quantas} além do que o seu plano cobre` +
@@ -1327,9 +1345,11 @@ cron.schedule('*/15 * * * *', async () => {
           '',
           'https://www.forsora.com/open-finance',
         ].join('\n');
-        const core = `Open Finance: ${quantas} além do seu plano. Regularize em ${quando} ou ${r.excedente === 1 ? 'a conexão será desligada' : 'as conexões serão desligadas'}. forsora.com/open-finance`;
+        const core = pagamentoFalhou
+          ? `Open Finance: o pagamento da sua conexão de banco não passou. Atualize o cartão em até ${quando} em forsora.com/open-finance, senão ${desligada}.`
+          : `Open Finance: ${quantas} além do seu plano. Regularize em ${quando} ou ${desligada}. forsora.com/open-finance`;
         await lembrete(perfil.phone, texto, core);
-        console.log(`⚠️ OF excedente avisado: ${perfil?.email || userId} — ${r.usando}/${r.limite}, prazo ${r.prazo}`);
+        console.log(`⚠️ OF excedente avisado${pagamentoFalhou ? ' (cartão recusado)' : ''}: ${perfil?.email || userId} — ${r.usando}/${r.limite}, prazo ${r.prazo}`);
       }
 
       // ── CORTE, só depois do prazo ─────────────────────────────────────────

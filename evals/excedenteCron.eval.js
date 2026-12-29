@@ -207,6 +207,33 @@ const patchDe = (updates, campo) => updates.find((u) => u.t === 'users' && campo
   }
   console.log('  ok');
 
+  console.log('-- 2b. CARTÃO RECUSADO: o aviso pede pra trocar o cartão, não pra contratar --');
+  {
+    // thicoroe/Tatiane (29/12/2026): renovação mensal da conexão extra recusada.
+    // A assinatura segue (`of_assinatura_id`), o webhook zerou as pagas.
+    const r = await rodar({ usuario: U({ of_assinatura_id: 'sub_x', of_conexoes_pagas: 0 }), conexoes: [CX('a')], limite: 0 });
+    const t = String(r.enviados[0]?.texto || '');
+    const core = String(r.enviados[0]?.template?.params?.[0] || '');
+    eq(r.enviados.length, 1, '§2b avisou');
+    eq(/pagamento da sua conexão de banco não passou/.test(t), true, '§2b diz que o pagamento não passou');
+    eq(/Atualize o cartão/.test(t) && /Gerenciar cobrança/.test(t), true, '§2b e diz onde trocar o cartão');
+    eq(/forsora\.com\/open-finance/.test(t), true, '§2b com o link');
+    eq(/R\$ 6/.test(t), false, '§2b NÃO oferece comprar o que ela já tem');
+    eq(/além do (que o )?seu plano/.test(t), false, '§2b nem diz "além do plano"');
+    eq(/não passou/.test(core) && /Atualize o cartão/.test(core), true, '§2b o texto curto (template) também');
+    eq(/\n|\t/.test(core), false, '§2b sem quebra de linha no parâmetro (a Meta recusa)');
+    eq(new RegExp(Math.floor(PRAZO_HORAS / 24) + ' dias?').test(t), true, '§2b e mantém o prazo real');
+    eq(r.deletados.length, 0, '§2b e não desliga no 1º passe');
+  }
+  {
+    // Assinatura EM DIA mas usando mais do que pagou: continua o aviso antigo.
+    const r = await rodar({ usuario: U({ of_assinatura_id: 'sub_x', of_conexoes_pagas: 1 }), conexoes: [CX('a'), CX('b')], limite: 1 });
+    const t = String(r.enviados[0]?.texto || '');
+    eq(/R\$ 6/.test(t), true, '§2b assinatura em dia + excedente: oferece a conexão extra');
+    eq(/não passou/.test(t), false, '§2b e não fala de pagamento recusado');
+  }
+  console.log('  ok');
+
   console.log('-- 3. DEDUP: avisado hoje nao avisa de novo --');
   {
     // O cron roda a cada 15 min; sem dedup sairiam 4 avisos na mesma hora.
