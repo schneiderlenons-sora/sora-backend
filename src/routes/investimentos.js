@@ -36,6 +36,7 @@ const hojeSaoPaulo = () => new Date().toLocaleDateString('en-CA', { timeZone: 'A
 const { planoDeAtualizarValor } = require('../services/valorInvestimento');
 const PF = require('../services/rendaFixaPosFixada');
 const RM = require('../services/rentabilidadeMedia');
+const EI = require('../services/excluirInvestimento');
 
 /**
  * As linhas de `aportes` do grupo, por investimento (média desde a compra e
@@ -539,6 +540,14 @@ router.post('/', auth, exigirPlano('kit', 'premium', 'platinum'), exigirPermissa
           movimentacao: true, // aporte não é gasto (ver debitoEhTransferencia)
         });
       } catch (e) { debito = { erro: e.message }; }
+      // Lembra QUAL lançamento tirou o dinheiro, pra excluir poder devolver
+      // (Antonio, 29/12/2026). Sem a 251 só avisa no log: a exclusão ainda
+      // acha o lançamento pelo nome e pela hora.
+      if (debito && debito.tx && debito.tx.id) {
+        const { error: eLiga } = await supabase.from('investimentos').update({ conta_tx_id: debito.tx.id })
+          .eq('id', data.id).eq('grupo_id', grupoId);
+        if (eLiga && !/conta_tx_id/i.test(eLiga.message || '')) console.warn('[investimentos] vínculo com a conta falhou:', eLiga.message);
+      }
     }
 
     // Rende já o que for devido desde a compra, pra lista que a tela recarrega
@@ -663,14 +672,96 @@ router.put('/:id', auth, exigirPlano('kit', 'premium', 'platinum'), exigirPermis
 });
 
 // DELETE /api/investimentos/:id
+/**
+ * Os lançamentos da conta que o investimento fez (valor inicial + aportes e
+ * resgates com vínculo). Regra pura em services/excluirInvestimento.js.
+ */
+async function devolucaoDoInvestimento(grupoId, inv) {
+  const { data: movs, error: eMov } = await supabase.from('aportes')
+    .select('id, conta_tx_id').eq('grupo_id', grupoId).eq('investimento_id', inv.id)
+    .not('conta_tx_id', 'is', null);
+  // Sem a 248 não há vínculo de aporte: segue só com o valor inicial.
+  if (eMov && !/conta_tx_id/i.test(eMov.message || '')) throw new Error(`Não consegui ler os aportes: ${eMov.message}`);
+  const idsMov = (movs || []).map((m) => m.conta_tx_id);
+  let txs = [];
+  if (idsMov.length) {
+    const { data, error } = await supabase.from('transacoes').select('*')
+      .eq('grupo_id', grupoId).in('id', idsMov);
+    if (error) throw new Error(`Não consegui ler os lançamentos: ${error.message}`);
+    txs = data || [];
+  }
+  const porId = new Map(txs.map((t) => [t.id, t]));
+  const movimentos = (movs || []).map((m) => ({ aporteId: m.id, tx: porId.get(m.conta_tx_id) }));
+
+  let inicial = inv.conta_tx_id ? await lancamentoDaConta(grupoId, inv.conta_tx_id) : null;
+  const jan = EI.janelaDoDebitoInicial(inv);
+  if (!inicial && !inv.conta_tx_id && jan && inv.nome) {
+    const { data, error } = await supabase.from('transacoes').select('*')
+      .eq('grupo_id', grupoId).eq('tipo', 'Gasto').eq('observacao', `Aporte: ${inv.nome}`)
+      .gte('created_at', jan.de).lte('created_at', jan.ate).limit(5);
+    if (error) throw new Error(`Não consegui ler os lançamentos: ${error.message}`);
+    inicial = EI.debitoInicialPorNome(inv, data || [], idsMov);
+  }
+  return EI.planoDeDevolucao({ inicial, movimentos });
+}
+
+/** As contas citadas, com a marca de banco conectado (saldo vem do banco). */
+async function contasDaDevolucao(grupoId, porConta) {
+  const out = [];
+  for (const c of porConta) {
+    const w = await contaPorNome(grupoId, c.conta);
+    out.push({ conta: c.conta, delta: c.delta, banco: !!(w && w.of_conta_id), existe: !!w });
+  }
+  return out;
+}
+
+async function lerInvestimento(grupoId, id) {
+  const { data, error } = await supabase.from('investimentos').select('*')
+    .eq('id', id).eq('grupo_id', grupoId).maybeSingle();
+  if (error) throw new Error(`Não consegui ler o investimento: ${error.message}`);
+  return data || null;
+}
+
+// GET /api/investimentos/:id/exclusao — o que "excluir e devolver" mexe nas
+// contas, pra tela perguntar antes (Antonio, 29/12/2026).
+router.get('/:id/exclusao', auth, exigirPlano('kit', 'premium', 'platinum'), exigirPermissao('admin', 'escrita'), async (req, res) => {
+  try {
+    const grupoId = req.grupoId || await getGrupoId(req);
+    if (!grupoId) return res.status(404).json({ erro: 'Não encontrado' });
+    const inv = await lerInvestimento(grupoId, req.params.id);
+    if (!inv) return res.status(404).json({ erro: 'Investimento não encontrado.' });
+    const plano = await devolucaoDoInvestimento(grupoId, inv);
+    res.json({
+      lancamentos: plano.itens.length,
+      contas: await contasDaDevolucao(grupoId, plano.porConta),
+    });
+  } catch (err) { res.status(500).json({ erro: err.message }); }
+});
+
+// DELETE /api/investimentos/:id[?devolver=1]
+// Com devolver: apaga também os lançamentos que o investimento fez na conta e
+// o saldo volta (mesma regra do DELETE de aporte; conta do banco não tem saldo
+// mexido). Sem: só o investimento sai, como sempre foi.
 router.delete('/:id', auth, exigirPlano('kit', 'premium', 'platinum'), exigirPermissao('admin', 'escrita'), async (req, res) => {
   try {
+    const grupoId = req.grupoId || await getGrupoId(req);
+    if (!grupoId) return res.status(404).json({ erro: 'Não encontrado' });
+    const devolver = req.query.devolver === '1' || req.body?.devolver === true;
+
+    // O plano é lido ANTES de apagar: depois, aportes.investimento_id vira nulo.
+    let plano = null;
+    if (devolver) {
+      const inv = await lerInvestimento(grupoId, req.params.id);
+      if (!inv) return res.status(404).json({ erro: 'Investimento não encontrado.' });
+      plano = await devolucaoDoInvestimento(grupoId, inv);
+    }
+
     // ⚠️ LER O `error`. O client do Supabase NÃO lança em falha — devolve
     // `{ error }`. Sem esta checagem a rota respondia `{ ok: true }` mesmo sem
     // apagar nada, e o painel fechava o modal como se tivesse dado certo. É o
     // mesmo defeito que o POST/PUT tinham (corrigido em ago/2026 junto da 121).
     const { data, error } = await supabase.from('investimentos')
-      .delete().eq('id', req.params.id).eq('grupo_id', req.grupoId).select('id');
+      .delete().eq('id', req.params.id).eq('grupo_id', grupoId).select('id');
     if (error) {
       console.error('[investimentos DELETE]', error.message);
       return res.status(500).json({ erro: error.message });
@@ -680,7 +771,27 @@ router.delete('/:id', auth, exigirPlano('kit', 'premium', 'platinum'), exigirPer
     if (!data || !data.length) {
       return res.status(404).json({ erro: 'Investimento não encontrado.' });
     }
-    res.json({ ok: true });
+
+    // Só desfaz depois que o investimento de fato saiu: dois toques seguidos
+    // não devolvem duas vezes (o segundo dá 404 acima). Cada lançamento só
+    // move o saldo se a linha dele saiu mesmo.
+    const devolvido = [];
+    const avisos = [];
+    for (const item of (plano ? plano.itens : [])) {
+      const { tx } = item;
+      const { data: foi, error: eTx } = await supabase.from('transacoes').delete()
+        .eq('id', tx.id).eq('grupo_id', grupoId).select('id');
+      if (eTx || !foi || !foi.length) {
+        avisos.push(`O lançamento "${tx.observacao || 'Aporte'}" da conta ${tx.carteira_nome} não foi apagado: apague em Transações.`);
+        continue;
+      }
+      const voltou = item.delta ? await moverSaldo(await contaPorNome(grupoId, tx.carteira_nome), item.delta) : false;
+      devolvido.push({ conta: tx.carteira_nome, delta: item.delta, saldo_voltou: !!voltou });
+      if (item.aporteId) {
+        await supabase.from('aportes').delete().eq('id', item.aporteId).eq('grupo_id', grupoId);
+      }
+    }
+    res.json({ ok: true, devolvido, avisos });
   } catch (err) {
     console.error('[investimentos DELETE] exceção:', err.message);
     res.status(500).json({ erro: err.message });
