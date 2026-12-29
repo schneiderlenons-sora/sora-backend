@@ -1680,7 +1680,7 @@ cron.schedule('*/15 * * * *', async () => {
     await supabase.from('users').update({ agenda_briefing_ultimo: sp.dataStr }).eq('id', u.id);
 
     const cfg = await growShareCfg(u.grupo_ativo);
-    const eventos = await montarFeed(u.grupo_ativo, sp.dataStr, sp.dataStr, { userId: u.id, casaCompartilhada: cfg.casa, paraBriefing: true });
+    const eventos = await montarFeed(u.grupo_ativo, sp.dataStr, sp.dataStr, { userId: u.id, casaCompartilhada: cfg.casa, veiculosCompartilhados: cfg.veiculos, paraBriefing: true });
     if (!eventos.length) continue; // nada hoje — não enche o saco
     // Os valores do feed já vêm na moeda do grupo (services/agendaFeed).
     const fmtBrief = await fmtDoGrupo(u.grupo_ativo);

@@ -68,6 +68,7 @@
     "eval:parcela-paga-ao-lancar": "node evals/parcelaPagaAoLancar.eval.js",
     "eval:editar-aporte": "node evals/editarAporteInvestimento.eval.js",
     "eval:excluir-investimento": "node evals/excluirInvestimento.eval.js",
+    "eval:veiculos": "node evals/veiculos.eval.js",
     "eval:rendimento-investimento": "node evals/rendimentoInvestimento.eval.js",
     "agentes:preview": "node scripts/preview-agentes.js",
     "eval:reconciliar-parcelas": "node evals/reconciliarParcelas.eval.js",

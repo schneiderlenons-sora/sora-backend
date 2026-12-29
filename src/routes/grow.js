@@ -1353,7 +1353,7 @@ router.get('/agenda/feed/:phone', auth, requireAgenda, async (req, res) => {
     const ate = req.query.ate || isoLocal(new Date(hoje.getTime() + 180 * 86400000));
     const cfg = await growShareCfg(req.userRow.grupo_ativo);
     const [eventos, qtd] = await Promise.all([
-      montarFeed(req.userRow.grupo_ativo, de, ate, { userId: req.userRow.id, casaCompartilhada: cfg.casa, incluirTransacoes: true }),
+      montarFeed(req.userRow.grupo_ativo, de, ate, { userId: req.userRow.id, casaCompartilhada: cfg.casa, veiculosCompartilhados: cfg.veiculos, incluirTransacoes: true }),
       anexos.contarPorCompromisso(supabase, req.userRow.id).catch(() => ({})),
     ]);
     for (const e of eventos) if (e.source === 'compromisso' && qtd[e.raw?.id]) e.anexos = qtd[e.raw.id];
@@ -1440,6 +1440,183 @@ crudColecao('bucket_list', ['titulo','categoria','emoji','status','notas'], 'tit
 crudColecao('midia',       ['titulo','tipo','status','nota','cover_url','genero','ano','comentario','favorito'], 'titulo', 'midia');
 crudColecao('leituras',    ['titulo','autor','status','nota','cover_url','total_paginas','pagina_atual','genero','comentario','favorito'], 'titulo', 'leituras');
 
+// ═══════════════════════════════════════════════════════════════════════
+// VEÍCULOS (migration 252) — carros da família e as manutenções deles
+// (Fábio, 29/12/2026). Premium+. Compartilhado com o grupo por padrão
+// (grupos.grow_compartilha_veiculos); privado = só os seus, no grupo ativo.
+// Regra pura em services/veiculos.js (npm run eval:veiculos). O gasto nas
+// finanças é criado pelo PAINEL na rota de Transações (as mesmas regras de
+// saldo, cartão e conta conectada) e só o id dele fica aqui (transacao_id).
+// ═══════════════════════════════════════════════════════════════════════
+const VE = require('../services/veiculos');
+const faltaMigration252 = (e) => /veiculo/i.test(e?.message || '')
+  && /does not exist|schema cache|could not find|relation/i.test(e?.message || '');
+const ERRO_252 = { erro: 'A aba Veículos ainda está sendo preparada. Tente de novo em alguns minutos.', codigo: 'migration_252' };
+
+// Sempre no grupo ativo; privado = também só os do próprio usuário.
+async function escopoVeiculos(query, req) {
+  const cfg = await growShareCfg(req.userRow.grupo_ativo);
+  let q = query.eq('grupo_id', req.userRow.grupo_ativo);
+  if (!cfg.veiculos) q = q.eq('user_id', req.userRow.id);
+  return { q, compartilhado: cfg.veiculos };
+}
+
+async function veiculoNoEscopo(req, id) {
+  const { q } = await escopoVeiculos(supabase.from('veiculos').select('*').eq('id', id), req);
+  const { data, error } = await q.maybeSingle();
+  if (error) throw error;
+  return data || null;
+}
+
+// O gasto citado tem de ser do MESMO grupo (nunca ligar transação alheia).
+async function transacaoDoGrupo(req, txId) {
+  if (!txId) return true;
+  const { data } = await supabase.from('transacoes').select('id')
+    .eq('id', txId).eq('grupo_id', req.userRow.grupo_ativo).maybeSingle();
+  return !!data;
+}
+
+// Serviço com KM maior que o do carro atualiza o KM do carro.
+async function subirKm(veiculo, km) {
+  if (!Number.isFinite(km) || (Number.isFinite(veiculo.km_atual) && veiculo.km_atual >= km)) return;
+  await supabase.from('veiculos').update({ km_atual: km, updated_at: new Date().toISOString() })
+    .eq('id', veiculo.id).eq('grupo_id', veiculo.grupo_id);
+}
+
+router.get('/veiculos/:phone', auth, requirePremiumGrow, async (req, res) => {
+  try {
+    const { q, compartilhado } = await escopoVeiculos(supabase.from('veiculos').select('*'), req);
+    const { data: vs, error } = await q.order('arquivado').order('created_at');
+    if (error) {
+      if (faltaMigration252(error)) return res.status(503).json(ERRO_252);
+      throw error;
+    }
+    const ids = (vs || []).map((v) => v.id);
+    let servicos = [];
+    if (ids.length) {
+      const { data, error: e2 } = await supabase.from('veiculo_servicos').select('*')
+        .eq('grupo_id', req.userRow.grupo_ativo).in('veiculo_id', ids)
+        .order('data', { ascending: false }).order('created_at', { ascending: false });
+      if (e2) throw e2;
+      servicos = data || [];
+    }
+    const hoje = hojeDeSP();
+    res.json({
+      compartilhado,
+      veiculos: (vs || []).map((v) => {
+        const sv = servicos.filter((s) => s.veiculo_id === v.id);
+        return { ...v, km_hoje: VE.kmAtual(v, sv), proximas: VE.proximas(v, sv, hoje), gastos: VE.gastos(sv, hoje), total_servicos: sv.length };
+      }),
+      servicos,
+    });
+  } catch (err) { res.status(500).json({ erro: err.message }); }
+});
+
+router.post('/veiculos', auth, requirePremiumGrow, async (req, res) => {
+  try {
+    const r = VE.limparVeiculo(req.body || {});
+    if (!r.ok) return res.status(400).json({ erro: r.erro });
+    const { data, error } = await supabase.from('veiculos')
+      .insert({ ...r.linha, grupo_id: req.userRow.grupo_ativo, user_id: req.userRow.id }).select().single();
+    if (error) {
+      if (faltaMigration252(error)) return res.status(503).json(ERRO_252);
+      return res.status(400).json({ erro: `Não consegui salvar: ${error.message}` });
+    }
+    res.json(data);
+  } catch (err) { res.status(500).json({ erro: err.message }); }
+});
+
+router.put('/veiculos/:id', auth, requirePremiumGrow, async (req, res) => {
+  try {
+    const atual = await veiculoNoEscopo(req, req.params.id);
+    if (!atual) return res.status(404).json({ erro: 'Veículo não encontrado.' });
+    const r = VE.limparVeiculo(req.body || {}, { parcial: true });
+    if (!r.ok) return res.status(400).json({ erro: r.erro });
+    const junto = { ...atual, ...r.linha };
+    if (!(junto.apelido || junto.marca || junto.modelo || junto.placa)) {
+      return res.status(400).json({ erro: 'Dê um nome ao veículo (apelido, marca, modelo ou placa).' });
+    }
+    const { data, error } = await supabase.from('veiculos')
+      .update({ ...r.linha, updated_at: new Date().toISOString() })
+      .eq('id', atual.id).eq('grupo_id', atual.grupo_id).select().single();
+    if (error) return res.status(400).json({ erro: `Não consegui salvar: ${error.message}` });
+    res.json(data);
+  } catch (err) { res.status(500).json({ erro: err.message }); }
+});
+
+router.delete('/veiculos/:id', auth, requirePremiumGrow, async (req, res) => {
+  try {
+    const atual = await veiculoNoEscopo(req, req.params.id);
+    if (!atual) return res.status(404).json({ erro: 'Veículo não encontrado.' });
+    // Os serviços saem junto (on delete cascade). Os gastos lançados nas
+    // finanças FICAM: são dinheiro que saiu de verdade.
+    const { data, error } = await supabase.from('veiculos').delete()
+      .eq('id', atual.id).eq('grupo_id', atual.grupo_id).select('id');
+    if (error) return res.status(500).json({ erro: error.message });
+    if (!data || !data.length) return res.status(404).json({ erro: 'Veículo não encontrado.' });
+    res.json({ ok: true });
+  } catch (err) { res.status(500).json({ erro: err.message }); }
+});
+
+router.post('/veiculos/:id/servicos', auth, requirePremiumGrow, async (req, res) => {
+  try {
+    const v = await veiculoNoEscopo(req, req.params.id);
+    if (!v) return res.status(404).json({ erro: 'Veículo não encontrado.' });
+    const r = VE.limparServico(req.body || {}, { hoje: hojeDeSP() });
+    if (!r.ok) return res.status(400).json({ erro: r.erro });
+    const txId = req.body?.transacao_id || null;
+    if (!(await transacaoDoGrupo(req, txId))) return res.status(400).json({ erro: 'Lançamento não encontrado.' });
+    const { data, error } = await supabase.from('veiculo_servicos').insert({
+      ...r.linha, veiculo_id: v.id, grupo_id: v.grupo_id, user_id: req.userRow.id, transacao_id: txId,
+    }).select().single();
+    if (error) return res.status(400).json({ erro: `Não consegui salvar: ${error.message}` });
+    await subirKm(v, data.km);
+    res.json(data);
+  } catch (err) { res.status(500).json({ erro: err.message }); }
+});
+
+async function servicoNoEscopo(req, id) {
+  const { data: s, error } = await supabase.from('veiculo_servicos').select('*')
+    .eq('id', id).eq('grupo_id', req.userRow.grupo_ativo).maybeSingle();
+  if (error) throw error;
+  if (!s) return { s: null, v: null };
+  const v = await veiculoNoEscopo(req, s.veiculo_id);
+  return v ? { s, v } : { s: null, v: null };
+}
+
+router.put('/veiculos/servicos/:id', auth, requirePremiumGrow, async (req, res) => {
+  try {
+    const { s, v } = await servicoNoEscopo(req, req.params.id);
+    if (!s) return res.status(404).json({ erro: 'Manutenção não encontrada.' });
+    const r = VE.limparServico(req.body || {}, { hoje: hojeDeSP(), parcial: true });
+    if (!r.ok) return res.status(400).json({ erro: r.erro });
+    const erro = VE.conferirProxima({ ...s, ...r.linha });
+    if (erro) return res.status(400).json({ erro });
+    const patch = { ...r.linha, updated_at: new Date().toISOString() };
+    if (req.body && 'transacao_id' in req.body) {
+      if (!(await transacaoDoGrupo(req, req.body.transacao_id))) return res.status(400).json({ erro: 'Lançamento não encontrado.' });
+      patch.transacao_id = req.body.transacao_id || null;
+    }
+    const { data, error } = await supabase.from('veiculo_servicos').update(patch)
+      .eq('id', s.id).eq('grupo_id', s.grupo_id).select().single();
+    if (error) return res.status(400).json({ erro: `Não consegui salvar: ${error.message}` });
+    await subirKm(v, data.km);
+    res.json(data);
+  } catch (err) { res.status(500).json({ erro: err.message }); }
+});
+
+router.delete('/veiculos/servicos/:id', auth, requirePremiumGrow, async (req, res) => {
+  try {
+    const { s } = await servicoNoEscopo(req, req.params.id);
+    if (!s) return res.status(404).json({ erro: 'Manutenção não encontrada.' });
+    const { data, error } = await supabase.from('veiculo_servicos').delete()
+      .eq('id', s.id).eq('grupo_id', s.grupo_id).select('id');
+    if (error) return res.status(500).json({ erro: error.message });
+    if (!data || !data.length) return res.status(404).json({ erro: 'Manutenção não encontrada.' });
+    res.json({ ok: true });
+  } catch (err) { res.status(500).json({ erro: err.message }); }
+});
+
 // ─── COMPARTILHAMENTO DO GROW (toggles por aba, por grupo) ───────────
 // Abas opcionais: Casa + Coleções. Hábitos/Saúde/Tarefas/Agenda são sempre
 // privados (sem flag). Só admin do grupo altera; o estado é por grupo.
@@ -1448,6 +1625,7 @@ const SHARE_ABAS = {
   viagens:  'grow_compartilha_viagens',
   midia:    'grow_compartilha_midia',
   leituras: 'grow_compartilha_leituras',
+  veiculos: 'grow_compartilha_veiculos',
 };
 
 router.get('/share-config/:phone', auth, requireGrow, async (req, res) => {
@@ -1478,7 +1656,7 @@ router.post('/share-config', auth, requireGrow, async (req, res) => {
     if (eu && eu.papel !== 'admin')
       return res.status(403).json({ erro: 'Apenas o admin do grupo pode mudar o compartilhamento.' });
     const { error } = await supabase.from('grupos').update({ [coluna]: !!valor }).eq('id', grupoId);
-    if (error) return res.status(503).json({ erro: 'Compartilhamento indisponível: rode a migration 040 no Supabase.' });
+    if (error) return res.status(503).json({ erro: aba === 'veiculos' ? ERRO_252.erro : 'Compartilhamento indisponível: rode a migration 040 no Supabase.' });
     res.json({ ok: true, config: await growShareCfg(grupoId) });
   } catch (err) { res.status(500).json({ erro: err.message }); }
 });

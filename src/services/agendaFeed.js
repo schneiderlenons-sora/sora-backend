@@ -36,7 +36,7 @@ function ocorrenciasMensais(dia, deStr, ateStr) {
 // (filtram por userId quando informado). Manutenções (Casa) seguem o toggle do
 // grupo. Recorrências/dívidas/faturas são finanças → sempre por grupo.
 async function montarFeed(grupoId, deStr, ateStr, opts = {}) {
-  const { userId = null, casaCompartilhada = false, incluirTransacoes = false, paraBriefing = false } = opts;
+  const { userId = null, casaCompartilhada = false, veiculosCompartilhados = true, incluirTransacoes = false, paraBriefing = false } = opts;
 
   // ⚠️ AS FONTES RODAM EM PARALELO (nov/2026) — e o feed sai IGUAL.
   //
@@ -314,6 +314,28 @@ async function montarFeed(grupoId, deStr, ateStr, opts = {}) {
       if (ds >= deStr && ds <= ateStr)
         eventos.push({ id: `man-${mn.id}`, source: 'manutencao', titulo: `Manutenção: ${mn.nome}`, data: ds, hora: null,
           cor: '#d97706', deeplink: '/grow/casa', editavel: false });
+    }
+  } catch {} return eventos; });
+
+  // 6A. Veículos: a próxima manutenção COM DATA (migration 252). Por tipo vale
+  //     só a mais recente (services/veiculos.js `proximas`); a por KM não tem
+  //     dia e fica só na aba. Tabela ausente = sem eventos (try/catch).
+  fontes.push(async () => { const eventos = []; try {
+    let qv = supabase.from('veiculos').select('id, apelido, marca, modelo, placa, km_atual')
+      .eq('grupo_id', grupoId).eq('arquivado', false);
+    if (!veiculosCompartilhados && userId) qv = qv.eq('user_id', userId);
+    const { data: vs, error } = await qv;
+    if (error || !vs || !vs.length) return eventos;
+    const { data: ss } = await supabase.from('veiculo_servicos')
+      .select('id, veiculo_id, tipo, descricao, data, km, proxima_km, proxima_data, created_at')
+      .eq('grupo_id', grupoId).in('veiculo_id', vs.map((v) => v.id));
+    const VE = require('./veiculos');
+    for (const v of vs) {
+      for (const p of VE.proximas(v, (ss || []).filter((s) => s.veiculo_id === v.id), deStr)) {
+        if (!p.proxima_data || p.proxima_data < deStr || p.proxima_data > ateStr) continue;
+        eventos.push({ id: `vei-${p.servico_id}`, source: 'veiculo', titulo: `${p.rotulo}: ${VE.nomeDoVeiculo(v)}`,
+          data: p.proxima_data, hora: null, cor: '#0891b2', deeplink: '/grow/veiculos', editavel: false });
+      }
     }
   } catch {} return eventos; });
 
