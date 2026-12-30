@@ -32,7 +32,7 @@ async function modalidadeMusculacao(u) {
     .eq('grupo_id', u.grupo_ativo).eq('ativo', true).ilike('nome', 'muscula%').limit(1);
   if (data && data[0]) return data[0].id;
   const { data: novo, error } = await supabase.from('treinos').insert({
-    grupo_id: u.grupo_ativo, nome: 'Musculação', categoria: 'forca', icone: '🏋️', cor: '#c2410c',
+    grupo_id: u.grupo_ativo, nome: 'Musculação', categoria: 'forca', icone: '🏋️', cor: '#61d17b',
   }).select('id').single();
   if (error) throw error;
   return novo.id;
@@ -70,7 +70,7 @@ function limparFicha(b, ordem) {
   const nome = T.texto(b && b.nome, 60);
   if (!nome) return { erro: 'Dê um nome para a ficha.' };
   const itens = (Array.isArray(b.itens) ? b.itens : []).slice(0, 40).map(T.limparItem).filter(Boolean);
-  const cor = /^#[0-9a-f]{6}$/i.test(String(b.cor || '')) ? b.cor : '#c2410c';
+  const cor = /^#[0-9a-f]{6}$/i.test(String(b.cor || '')) ? b.cor : '#61d17b';
   return { ficha: { nome, cor, dias: T.limparDias(b.dias), observacao: T.texto(b.observacao, 500), ...(ordem != null ? { ordem } : {}) }, itens };
 }
 
