@@ -74,5 +74,19 @@ eq(limparPrazo('Mercado no convênio, vence dia 10'), 'Mercado', '§5 convênio 
 eq(limparPrazo('Supermercado Pão de Açúcar'), 'Supermercado Pão de Açúcar', '§5 nome de loja fica igual');
 eq(limparPrazo('convênio'), '', '§5 só a frase sobra vazio (o handler mantém a original)');
 
+// ── 6. FRASES NOVAS (30/12/2026) ────────────────────────────────────────────
+eq(det('comprei 100 no mercado vencendo dia 10'), { vencimento: '2027-01-10' }, '§6 vencendo dia 10');
+eq(det('comprei 100 no mercado venc. 10'), { vencimento: '2027-01-10' }, '§6 venc. 10');
+eq(det('comprei 100 no mercado pagamento para dia 10'), { vencimento: '2027-01-10' }, '§6 pagamento para dia 10');
+eq(det('comprei 100 no mercado, só pago dia 10'), { vencimento: '2027-01-10' }, '§6 só pago dia 10');
+eq(det('comprei 100 no mercado e pago dia 10'), { vencimento: '2027-01-10' }, '§6 e pago dia 10');
+eq(det('comprei tenis 100 reais vencimento dia 10'), { vencimento: '2027-01-10' }, '§6 frase do dono');
+eq(det('gastei 100 no mercado pago dia 10'), null, '§6 "mercado pago dia 10" continua sendo a conta');
+eq(det('paguei o boleto dia 10'), null, '§6 boleto pago não vira conta a pagar');
+eq(det('comprei 100 no mercado pra dia 10'), null, '§6 "pra dia 10" sozinho é solto demais (reserva, festa)');
+eq(limparPrazo('mercado e pago'), 'mercado', '§6 descrição sem "e pago"');
+eq(limparPrazo('mercado vencendo'), 'mercado', '§6 descrição sem "vencendo"');
+eq(limparPrazo('vence'), '', '§6 "vence" sozinho some (era tomado por nome de conta)');
+
 if (falhas) { console.log(`\n✗ pagarDepois: ${falhas} falha(s)`); process.exit(1); }
 console.log('OK pagarDepois: prazo com dia, sem dia (pergunta), resposta do dia e descrição limpa');

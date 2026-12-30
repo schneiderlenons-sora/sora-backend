@@ -14,6 +14,7 @@ const SORA_CAPA_TX = process.env.SORA_CAPA_URL || `${APP_URL_TX}/sora-capa.png`;
 const { criarPendente, buscarPendente, removerPendente } = require('../services/pendentes');
 // "Comprei agora, pago depois" (convênio/fiado/vence dia X): ver o SALVAR.
 const { detectarPagarDepois, limparPrazo, fmtDiaMes } = require('../services/pagarDepois');
+const { convenioDaMensagem, aceitaConvenio, falaConvenio } = require('../services/convenio');
 const hojeSPtx = () => new Date().toLocaleDateString('en-CA', { timeZone: 'America/Sao_Paulo' });
 const { categorizarDescricao } = require('../services/categorizar');
 // Sugestões 002 e 003 de cliente (Fábio, 05/10/2026): a descrição aparece na
@@ -389,6 +390,18 @@ async function listarContasAtivas(grupoId) {
   return (data || []).filter(w => !w.arquivada);
 }
 
+// Convênios ATIVOS do grupo (migration 253). select('*') de propósito: sem a
+// 253 a coluna `convenio` não existe, o filtro falha e a lista sai vazia — o
+// salvar segue idêntico ao de antes. Só é chamada quando a mensagem fala em
+// convênio (ver falaConvenio), pra não custar uma ida ao banco por gasto.
+async function listarConvenios(grupoId) {
+  if (!grupoId) return [];
+  const { data, error } = await supabase.from('wallets')
+    .select('*').eq('grupo_id', grupoId).eq('convenio', true);
+  if (error) return [];
+  return (data || []).filter((w) => w.convenio === true && !w.arquivada && w.tipo === 'Crédito' && !w.of_conta_id);
+}
+
 // Grupo é compartilhado? Mesma convenção do painel: o grupo "Pessoal de X" é
 // individual; qualquer outro nome é gestão compartilhada.
 async function grupoCompartilhado(grupoId) {
@@ -427,12 +440,32 @@ module.exports = async function handleTransacoes(data, ctx) {
     // (data.legendaPrazo, posto pelo webhook); no texto, da mensagem. Sem o
     // dia, pergunta (pendente 'vencimento_pagar_depois', handlers/pendentes).
     // Regra e gatilhos em services/pagarDepois.js (eval:pagar-depois).
-    let prazo = null;
-    if (data.tipo === 'Gasto' && !data.jaPago) {
-      prazo = data.pagarDepois || detectarPagarDepois(
-        data.legendaPrazo != null ? data.legendaPrazo : mensagem,
-        { hoje: hojeSPtx(), legenda: data.legendaPrazo != null });
+    //
+    // ── CONVÊNIO (migration 253, 30/12/2026) ──────────────────────────────
+    // Com uma conta convênio cadastrada, "comprei 50 no convênio" vai pra ELA
+    // (cartão manual: entra na conta única do mês). Aí o PAGAR DEPOIS não
+    // roda — o vencimento é o do convênio. Sem convênio cadastrado, nada muda:
+    // "no convênio" segue virando conta a pagar solta. Regra em
+    // services/convenio.js (eval:convenio).
+    const textoDoPrazo = data.legendaPrazo != null ? data.legendaPrazo : mensagem;
+    const ehLegenda = data.legendaPrazo != null;
+    let conveniosDoGrupo = [];
+    let convenioNome = null;
+    let convenioAmbiguo = null;
+    if (data.tipo === 'Gasto' && !data.pagarDepois && falaConvenio(textoDoPrazo, data.carteira_nome)) {
+      conveniosDoGrupo = await listarConvenios(grupoId);
+      const r = convenioDaMensagem(textoDoPrazo, conveniosDoGrupo, { legenda: ehLegenda });
+      if (r && r.nome) convenioNome = r.nome;
+      else if (r && r.ambiguo) convenioAmbiguo = conveniosDoGrupo.filter((c) => r.ambiguo.includes(c.nome));
     }
+    let prazo = null;
+    if (data.tipo === 'Gasto' && !data.jaPago && !convenioNome && !convenioAmbiguo) {
+      prazo = data.pagarDepois || detectarPagarDepois(textoDoPrazo, { hoje: hojeSPtx(), legenda: ehLegenda });
+    }
+    // O leitor local às vezes toma a frase do prazo por nome de conta
+    // ("gastei 100 no mercado, vence dia 10" → conta "vence"). Sem isto a
+    // Sora dizia "não encontrei a conta que você mencionou" e perguntava.
+    if (prazo && data.carteira_nome && !limparPrazo(data.carteira_nome)) data.carteira_nome = null;
     if (prazo?.semDia && user?.id) {
       const { legendaPrazo: _l, pagarDepois: _p, ...semPrazo } = data;
       await criarPendente({
@@ -474,9 +507,28 @@ module.exports = async function handleTransacoes(data, ctx) {
       : null;
     // Caso 1: conta citada solta no texto (ex: "...na shein nubank" → Nubank)
     if (!carteiraNome) carteiraNome = await detectarContaNoTexto(grupoId, ctx.mensagem);
+    // Convênio (ver CONVÊNIO acima): citado do jeito certo, manda nele. Achado
+    // só pela palavra ("paguei o convênio 300" com a conta "Convênio") é plano
+    // de saúde: descarta e segue como se nenhuma conta tivesse sido citada.
+    let convenioRecusado = false;
+    if (convenioNome) carteiraNome = convenioNome;
+    else if (carteiraNome && conveniosDoGrupo.length) {
+      const conv = conveniosDoGrupo.find((c) => normTxt(c.nome) === normTxt(carteiraNome));
+      if (conv && !aceitaConvenio(textoDoPrazo, conv.nome, { legenda: ehLegenda })) {
+        carteiraNome = null;
+        convenioRecusado = true;
+      }
+    }
     // O usuário TENTOU citar uma conta mas não casou com nenhuma real → NÃO
     // chutamos na padrão; PERGUNTAMOS de qual conta foi (mais abaixo).
-    const contaCitadaNaoResolvida = !!data.carteira_nome && !carteiraNome;
+    const contaCitadaNaoResolvida = !!data.carteira_nome && !carteiraNome && !convenioRecusado;
+    // Dois convênios e a mensagem não disse qual: pergunta SÓ entre eles (o
+    // menu de sempre, com a conta temporária 'Dinheiro' revertida na escolha).
+    if (convenioAmbiguo && convenioAmbiguo.length > 1) {
+      carteiraNome = 'Dinheiro';
+      precisaPerguntar = true;
+      contasAtivas = convenioAmbiguo;
+    }
 
     // ── CONTA CONECTADA AO OPEN FINANCE (pedido do dono, 23/12/2026) ─────────
     // O banco traz o lançamento sozinho: anotar aqui deixava o gasto EM DOBRO
@@ -783,6 +835,9 @@ module.exports = async function handleTransacoes(data, ctx) {
       `🏦 Conta: ${carteiraNome}\n` +
       `📅 ${pendenteAte ? 'Vence' : 'Data'}: ${dataFmt}${notaReceita}` +
       (pendenteAte ? `\n\n💡 Não saiu do seu saldo. Quando pagar, toque em *Paguei* em *Previstos → Contas*, no painel.` : '') +
+      (walletDaTx?.convenio && data.tipo === 'Gasto'
+        ? `\n\n💡 Entra na conta do convênio${walletDaTx.dia_vencimento ? ` que vence todo dia ${walletDaTx.dia_vencimento}` : ''}. Não saiu do seu saldo.`
+        : '') +
       (contaDoBanco ? `\n\n${avisoContaDoBanco(carteiraNome)}` : '') + `\n\n` +
       `❌ Para desfazer: *excluir transação ${idCurto}*\n` +
       // ⚠️ Ensina a CORRIGIR no mesmo formato do "excluir" (relato Fábio,

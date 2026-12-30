@@ -27,9 +27,13 @@ const norm = (s) => ' ' + String(s || '').toLowerCase()
 const SAUDE = '(?:medic\\w*|de saude|saude|odont\\w*|dentario|hospitalar|unimed|amil|bradesco saude|sulamerica|hapvida)';
 
 // Com dia. Grupo 1 = dia, grupo 2 = mês (opcional).
+// 30/12/2026: + "vencendo", "venc.", "pagamento para dia 10" e "só/e/eu pago
+// dia 10". O "pago" só vale com so/e/eu/que antes: "mercado pago dia 10"
+// continua sendo a conta Mercado Pago. "boleto dia 10" fica de fora de
+// propósito: "paguei o boleto dia 10" é pagamento feito, não conta a pagar.
 const COM_DIA = new RegExp(
-  '\\b(?:vence|vencimento|venc|vencer|(?:pra |para |a |vou |so )?pagar|pagamento)' +
-  '\\s+(?:(?:so|em|no|na|o|a|pro|para o|pra o)\\s+)?(?:dia\\s+)?(\\d{1,2})(?:\\s*[/.-]\\s*(\\d{1,2}))?(?!\\d)'
+  '\\b(?:vence|vencendo|vencimento|venc\\.?|vencer|(?:pra |para |a |vou |so )?pagar|pagamento|(?:so|e|eu|que) pago)' +
+  '\\s+(?:(?:so|em|no|na|o|a|pro|para o|pra o|para|pra)\\s+)?(?:dia\\s+)?(\\d{1,2})(?:\\s*[/.-]\\s*(\\d{1,2}))?(?!\\d)'
 );
 
 // Sem dia (pergunta o dia). Ordem não importa: basta um.
@@ -117,6 +121,7 @@ function limparPrazo(texto) {
   if (!texto) return texto;
   const limpo = String(texto)
     .replace(/[,;-]?\s*\b(?:(?:pra|para|a|vou|s[oó])\s+)?(?:pagar|pagamento|venc\w*)\b.*$/i, '')
+    .replace(/[,;-]?\s*\b(?:s[oó]|e|eu|que)\s+pago\b.*$/i, '')
     .replace(/\b(?:no|pelo|via|com o|na conta do)?\s*conv[eê]nio\b/gi, '')
     .replace(/\bfiado\b|\ba prazo\b|\bna caderneta\b|\bpendur\w*\b|\bpago depois\b/gi, '')
     .replace(/\s{2,}/g, ' ')

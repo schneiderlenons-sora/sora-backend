@@ -90,7 +90,7 @@ router.post('/', auth, exigirPermissao('admin', 'escrita'), async (req, res) => 
   try {
     const { tipo, saldo, limite, cheque_especial, novo,
             dia_fechamento, dia_vencimento, bandeira, ultimos4, moeda,
-            fechamento_dia_proxima } = req.body;
+            fechamento_dia_proxima, convenio } = req.body;
     const grupoId = req.grupoId; // grupo do usuário autenticado (exigirPermissao)
     if (!grupoId) return res.status(404).json({ erro: 'Não encontrado' });
     const nome = novo === true ? String(req.body.nome ?? '').trim() : req.body.nome;
@@ -144,6 +144,16 @@ router.post('/', auth, exigirPermissao('admin', 'escrita'), async (req, res) => 
     if (fechamento_dia_proxima === true && tipo === 'Crédito' && !(antes && antes.of_conta_id)) {
       row.fechamento_dia_proxima = true;
     }
+    // Conta convênio (migration 253): cartão MANUAL com conta única no mês.
+    // Só na CRIAÇÃO e só com tipo Crédito; sem a 253, recusa com aviso claro em
+    // vez de criar um cartão comum calado (ver o retry abaixo, que NÃO cobre).
+    if (convenio === true) {
+      if (tipo !== 'Crédito' || antes) {
+        return res.status(400).json({ erro: 'Convênio só pode ser criado como conta nova.' });
+      }
+      if (!dia_vencimento) return res.status(400).json({ erro: 'Informe o dia de vencimento do convênio.' });
+      row.convenio = true;
+    }
     // Moeda da conta (migration 144). `normalizarMoeda` devolve 'BRL' pra
     // qualquer coisa fora do catálogo — é aqui que mora a validação, e NÃO num
     // CHECK do banco (três incidentes desta base foram CHECK falhando calado).
@@ -173,6 +183,9 @@ router.post('/', auth, exigirPermissao('admin', 'escrita'), async (req, res) => 
       ({ data, error } = await supabase.from('wallets')
         .upsert(semMoeda, { onConflict: 'grupo_id,nome' })
         .select().single());
+    }
+    if (error && row.convenio && /convenio/i.test(error.message || '')) {
+      return res.status(503).json({ erro: 'Convênio ainda não está disponível (falta rodar a migration 253).', motivo: 'migration_253' });
     }
     if (error) throw error;
 
