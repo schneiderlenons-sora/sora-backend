@@ -1888,6 +1888,7 @@ const rotaMapa = (fn) => async (req, res) => {
   try { res.json(await fn(req.userRow.id, req)); }
   catch (e) {
     if (e.status) return res.status(e.status).json({ erro: e.message });
+    if (mapa.semColuna256(e)) return res.status(503).json({ erro: 'O quadro está sendo liberado. Tente de novo daqui a pouco.', motivo: 'migration_256' });
     if (mapa.faltaTabela(e)) return res.status(503).json({ erro: 'O mapa dos sonhos está sendo liberado. Tente de novo daqui a pouco.', motivo: 'migration_255' });
     console.error('[mapa-sonhos]', e.message);
     res.status(500).json({ erro: 'Não consegui salvar agora. Tente de novo.' });
@@ -1900,5 +1901,8 @@ router.post('/mapa-sonhos/fotos/:id/confirmar', auth, requireGrow, rotaMapa((u, 
 router.put('/mapa-sonhos/fotos/:id', auth, requireGrow, rotaMapa((u, q) => mapa.editar(supabase, u, q.params.id, q.body || {}, q.userRow.grupo_ativo, progressoVida(u))));
 router.delete('/mapa-sonhos/fotos/:id', auth, requireGrow, rotaMapa((u, q) => mapa.remover(supabase, u, q.params.id)));
 router.put('/mapa-sonhos/palavra', auth, requireGrow, rotaMapa((u, q) => mapa.salvarPalavra(supabase, u, (q.body || {}).palavra)));
+// Quadro livre (migration 256): lugar/moldura/zoom das fotos e o modo/formato escolhidos.
+router.put('/mapa-sonhos/quadro', auth, requireGrow, rotaMapa((u, q) => mapa.salvarQuadro(supabase, u, q.body || {})));
+router.put('/mapa-sonhos/ajustes', auth, requireGrow, rotaMapa((u, q) => mapa.salvarAjustes(supabase, u, q.body || {})));
 
 module.exports = router;

@@ -97,6 +97,57 @@ const semVida = async (rows) => rows.map((m) => ({ ...m, progresso: { pct: 40, a
   const F = banco({}, { falhaEm: 'mapa_sonhos_fotos' });
   ok('resetar sem a 255 não quebra', (await erro(() => M.apagarTudo(F, U))) === null);
 
+  // ── Quadro livre (256) ──
+  const LP = M.limparPosicao;
+  ok('posição limpa', JSON.stringify(LP({ x: 0.123456, y: '0.5', l: 0.3, r: 12.34, z: 3.6 })) === '{"x":0.1235,"y":0.5,"l":0.3,"r":12.3,"z":4}');
+  ok('posição: centro dentro do quadro', LP({ x: -1, y: 9, l: 0.3 }).x === 0 && LP({ x: -1, y: 9, l: 0.3 }).y === 1);
+  ok('posição: tamanho entre 5% e 100%', LP({ x: 0, y: 0, l: 0 }).l === 0.05 && LP({ x: 0, y: 0, l: 7 }).l === 1);
+  ok('posição: ângulo dá a volta', LP({ x: 0, y: 0, l: 0.2, r: 190 }).r === -170 && LP({ x: 0, y: 0, l: 0.2, r: -190 }).r === 170 && LP({ x: 0, y: 0, l: 0.2, r: 180 }).r === -180);
+  ok('posição torta recusa', LP(null) === null && LP({ x: 'a', y: 0, l: 0.2 }) === null && LP({ x: 0, y: 0 }) === null && LP({ x: true, y: 0, l: 0.2 }) === null && LP({ x: 0, y: 0, l: Infinity }) === null);
+  const LR = M.limparRecorte;
+  ok('zoom limpo', JSON.stringify(LR({ z: 2, x: 0.3, y: 0.7 })) === '{"z":2,"x":0.3,"y":0.7}');
+  ok('zoom entre 1 e 4', LR({ z: 9 }).z === 4 && LR({ z: 0.5, x: 0.2 }).z === 1);
+  ok('zoom neutro vira null', LR({ z: 1, x: 0.5, y: 0.5 }) === null && LR(null) === null);
+  ok('zoom torto recusa', LR('x') === undefined && LR({ z: 'a' }) === undefined);
+  const LQ = M.limparQuadro;
+  ok('quadro: formato obrigatório', !!LQ({ formato: 'redondo', itens: [{ id: ID(1) }] }).erro && !!LQ({ itens: [{ id: ID(1) }] }).erro);
+  ok('quadro: sem itens recusa', !!LQ({ formato: 'deitado', itens: [] }).erro && !!LQ({ formato: 'deitado' }).erro);
+  ok('quadro: id torto recusa', !!LQ({ formato: 'deitado', itens: [{ id: 'x' }] }).erro);
+  ok('quadro: moldura torta recusa', !!LQ({ formato: 'deitado', itens: [{ id: ID(1), moldura: 'ouro' }] }).erro);
+  ok('quadro: simples vira null', LQ({ formato: 'deitado', itens: [{ id: ID(1), moldura: 'simples' }] }).itens[0].moldura === null);
+  ok('quadro: posição torta recusa', !!LQ({ formato: 'em_pe', itens: [{ id: ID(1), pos: { x: 1 } }] }).erro);
+  ok('quadro: mesma foto 2× junta', (() => { const r = LQ({ formato: 'em_pe', itens: [{ id: ID(1), pos: { x: 0.1, y: 0.1, l: 0.2 } }, { id: ID(1), moldura: 'fita' }] }); return r.itens.length === 1 && r.itens[0].pos.x === 0.1 && r.itens[0].moldura === 'fita'; })());
+  ok('quadro: só o que veio', JSON.stringify(LQ({ formato: 'deitado', itens: [{ id: ID(1), recorte: { z: 2 } }] }).itens[0]) === JSON.stringify({ id: ID(1), recorte: { z: 2, x: 0.5, y: 0.5 } }));
+  ok('quadro: no máximo 300', !!LQ({ formato: 'deitado', itens: Array.from({ length: 301 }, (_, k) => ({ id: ID(k) })) }).erro);
+  ok('ajustes', JSON.stringify(M.limparAjustes({ modo: 'quadro', formato: 'em_pe' }).campos) === '{"modo":"quadro","formato":"em_pe"}' && !!M.limparAjustes({ modo: 'x' }).erro && !!M.limparAjustes({ formato: 'x' }).erro && !!M.limparAjustes({}).erro);
+
+  const Q = banco({ mapa_sonhos_fotos: [
+    { id: ID(21), user_id: U, path: `${U}/mapa-q1.webp`, path_mini: `${U}/mapa-q1-mini.webp`, pronto: true, largura: 10, altura: 10, quadro: { em_pe: { x: 0.5, y: 0.5, l: 0.4, r: 0, z: 1 } } },
+    { id: ID(22), user_id: U, path: `${U}/mapa-q2.webp`, path_mini: `${U}/mapa-q2-mini.webp`, pronto: true, largura: 10, altura: 10, moldura: 'fita' },
+    { id: ID(23), user_id: 'u2', path: 'u2/mapa-q3.webp', path_mini: 'u2/mapa-q3-mini.webp', pronto: true, largura: 10, altura: 10 },
+  ] });
+  await M.salvarQuadro(Q, U, { formato: 'deitado', itens: [{ id: ID(21), pos: { x: 0.2, y: 0.3, l: 0.25, r: -6, z: 2 } }, { id: ID(22), moldura: 'polaroid', recorte: { z: 1.5, x: 0.4, y: 0.4 } }] });
+  const q1 = Q.T.mapa_sonhos_fotos.find((x) => x.id === ID(21)), q2 = Q.T.mapa_sonhos_fotos.find((x) => x.id === ID(22));
+  ok('quadro: grava o formato e guarda o outro', q1.quadro.deitado.x === 0.2 && q1.quadro.em_pe.l === 0.4, q1.quadro);
+  ok('quadro: moldura e zoom', q2.moldura === 'polaroid' && q2.recorte.z === 1.5 && !q2.quadro, q2);
+  ok('quadro: foto de outra pessoa não', (await erro(() => M.salvarQuadro(Q, U, { formato: 'deitado', itens: [{ id: ID(23), moldura: 'fita' }] })))?.status === 404 && !Q.T.mapa_sonhos_fotos.find((x) => x.id === ID(23)).moldura);
+  ok('quadro: moldura volta a simples', (await M.salvarQuadro(Q, U, { formato: 'deitado', itens: [{ id: ID(22), moldura: 'simples' }] })) && q2.moldura === null);
+  const lq = await M.listar(Q, U, G, semVida);
+  const f1 = lq.fotos.find((x) => x.id === ID(21));
+  ok('listar traz o quadro', f1.quadro.deitado.r === -6 && lq.fotos.find((x) => x.id === ID(22)).recorte.z === 1.5 && lq.modo === null && lq.formato === null, lq);
+  await M.salvarAjustes(Q, U, { modo: 'mosaico', formato: 'em_pe' });
+  await M.salvarPalavra(Q, U, 'Coragem');
+  const lq2 = await M.listar(Q, U, G, semVida);
+  ok('ajustes e palavra convivem', lq2.modo === 'mosaico' && lq2.formato === 'em_pe' && lq2.palavra === 'Coragem', lq2);
+
+  // Sem a 256: a lista segue (sem as colunas novas) e o salvar avisa.
+  const S = banco({ mapa_sonhos_fotos: [{ id: ID(31), user_id: U, path: `${U}/mapa-s.webp`, path_mini: `${U}/mapa-s-mini.webp`, pronto: true, largura: 10, altura: 10 }] });
+  const deS = S.from;
+  S.from = (t) => { const q = deS(t); const sel = q.select; q.select = (c) => { if (/quadro|modo/.test(c || '')) { const e = { data: null, error: new Error(`column ${t}.quadro does not exist`) }; return { eq: () => ({ eq: () => ({ order: () => ({ order: () => ({ limit: () => Promise.resolve(e) }) }), maybeSingle: () => Promise.resolve(e) }), maybeSingle: () => Promise.resolve(e) }) }; } return sel(c); }; return q; };
+  const ls = await M.listar(S, U, G, semVida);
+  ok('sem a 256 a lista segue', ls.fotos.length === 1 && ls.fotos[0].quadro === null && ls.modo === null, ls);
+  ok('erro da 256 reconhecido', M.semColuna256(new Error("Could not find the 'quadro' column of 'mapa_sonhos_fotos' in the schema cache")) && !M.semColuna256(new Error("Could not find the table 'public.mapa_sonhos' in the schema cache")));
+
   console.log(`${n} verificações · ${f ? `${f} FALHAS` : 'todas ok'}`);
   if (f) process.exit(1);
 })();

@@ -17,6 +17,10 @@ const crypto = require('crypto');
 const espaco = require('./espacoDrive');
 
 const AREAS = ['carreira', 'estudos', 'saude', 'viagens', 'casa', 'familia', 'financas', 'outros'];
+// Quadro livre (migration 256).
+const FORMATOS = ['deitado', 'em_pe'];
+const MOLDURAS = ['simples', 'polaroid', 'fita'];
+const MODOS = ['quadro', 'mosaico'];
 const MAX_FOTOS = 300;               // teto de bom senso; o espaço é o do Drive
 const MAX_FRASE = 90;
 const MAX_PALAVRA = 30;
@@ -27,6 +31,8 @@ const REUSO_MIN_MS = 3 * 60 * 60 * 1000; // reaproveita enquanto faltar mais que
 class ErroMapa extends Error { constructor(m, st = 400) { super(m); this.status = st; } }
 const ok = ({ data, error }) => { if (error) throw error; return data; };
 const faltaTabela = (e) => /mapa_sonhos/.test(String(e && e.message)) && /(does not exist|schema cache|find the table)/i.test(String(e && e.message));
+// Coluna da 256 que ainda não existe: o mosaico segue sem ela.
+const semColuna256 = (e) => /(quadro|moldura|recorte|modo|formato)/.test(String(e && e.message)) && /(does not exist|schema cache|find the)/i.test(String(e && e.message));
 const caminhoDoMapa = (u, p) => espaco.caminhoDaPessoa(u, p) && String(p).startsWith(`${u}/mapa-`);
 
 // ── Regras puras ────────────────────────────────────────────────────────────
@@ -80,6 +86,69 @@ function progressoDinheiro(meta, investido = 0) {
 /** Palavra do ano: até 30 letras, uma linha. Pura. */
 const limparPalavra = (v) => textoLimpo(v, MAX_PALAVRA);
 
+// ── Quadro livre (256) ──────────────────────────────────────────────────────
+const num = (v) => (v === null || v === '' || typeof v === 'boolean' ? NaN : Number(v));
+const entre = (v, a, b) => Math.min(b, Math.max(a, v));
+const arred = (v, c) => Math.round(v * 10 ** c) / 10 ** c;
+
+/**
+ * Lugar da foto no quadro, em proporção do quadro. Pura.
+ * O centro fica dentro do quadro; a foto pode passar da borda (como num quadro de verdade).
+ * @returns {{x,y,l,r,z} | null}
+ */
+function limparPosicao(p) {
+  if (!p || typeof p !== 'object') return null;
+  const x = num(p.x), y = num(p.y), l = num(p.l), r = num(p.r ?? 0), z = num(p.z ?? 0);
+  if (![x, y, l, r, z].every(Number.isFinite)) return null;
+  const ang = ((((r + 180) % 360) + 360) % 360) - 180; // -180 a 180
+  return { x: arred(entre(x, 0, 1), 4), y: arred(entre(y, 0, 1), 4), l: arred(entre(l, 0.05, 1), 4), r: arred(ang, 1), z: Math.round(entre(z, -1e6, 1e6)) };
+}
+
+/** Zoom dentro da moldura: z de 1 a 4, foco x/y de 0 a 1. 1× sem foco vira null. Pura. */
+function limparRecorte(c) {
+  if (c == null) return null;
+  if (typeof c !== 'object') return undefined;
+  const z = num(c.z ?? 1), x = num(c.x ?? 0.5), y = num(c.y ?? 0.5);
+  if (![z, x, y].every(Number.isFinite)) return undefined;
+  const r = { z: arred(entre(z, 1, 4), 3), x: arred(entre(x, 0, 1), 4), y: arred(entre(y, 0, 1), 4) };
+  return r.z === 1 && r.x === 0.5 && r.y === 0.5 ? null : r;
+}
+
+/**
+ * O que veio para salvar no quadro. Pura.
+ * body = { formato, itens: [{ id, pos?, moldura?, recorte? }] }
+ * @returns {{ formato, itens } | { erro }}
+ */
+function limparQuadro(body = {}) {
+  const formato = body.formato;
+  if (!FORMATOS.includes(formato)) return { erro: 'Formato do quadro inválido.' };
+  const lista = Array.isArray(body.itens) ? body.itens : null;
+  if (!lista || !lista.length) return { erro: 'Nada para salvar.' };
+  if (lista.length > MAX_FOTOS) return { erro: 'Fotos demais de uma vez.' };
+  const porId = new Map();
+  for (const it of lista) {
+    if (!it || typeof it.id !== 'string' || !/^[0-9a-f-]{36}$/i.test(it.id)) return { erro: 'Foto inválida.' };
+    const saida = { ...(porId.get(it.id) || { id: it.id }) };
+    if ('pos' in it) { const p = limparPosicao(it.pos); if (!p) return { erro: 'Posição inválida.' }; saida.pos = p; }
+    if ('moldura' in it) {
+      if (it.moldura != null && !MOLDURAS.includes(it.moldura)) return { erro: 'Moldura inválida.' };
+      saida.moldura = it.moldura === 'simples' ? null : it.moldura || null;
+    }
+    if ('recorte' in it) { const c = limparRecorte(it.recorte); if (c === undefined) return { erro: 'Zoom inválido.' }; saida.recorte = c; }
+    porId.set(it.id, saida);
+  }
+  return { formato, itens: [...porId.values()] };
+}
+
+/** Modo (quadro/mosaico) e formato (deitado/em pé). Pura. */
+function limparAjustes(body = {}) {
+  const campos = {};
+  if ('modo' in body) { if (body.modo != null && !MODOS.includes(body.modo)) return { erro: 'Modo inválido.' }; campos.modo = body.modo || null; }
+  if ('formato' in body) { if (body.formato != null && !FORMATOS.includes(body.formato)) return { erro: 'Formato inválido.' }; campos.formato = body.formato || null; }
+  if (!Object.keys(campos).length) return { erro: 'Nada para salvar.' };
+  return { campos };
+}
+
 // ── Links assinados (reaproveitados) ────────────────────────────────────────
 const links = new Map(); // path → { url, ate }
 async function assinar(db, paths) {
@@ -96,6 +165,26 @@ async function assinar(db, paths) {
 
 // ── Banco ───────────────────────────────────────────────────────────────────
 const COLS = 'id, path, path_mini, tamanho, largura, altura, cor, frase, area, meta_vida_id, meta_id, ordem, pronto, created_at';
+const COLS_256 = `${COLS}, quadro, moldura, recorte`;
+
+/** Consulta com as colunas da 256; sem elas (migration não rodada), repete sem. */
+async function comColunas256(fazer) {
+  const r = await fazer(true);
+  if (r.error && semColuna256(r.error)) return fazer(false);
+  return r;
+}
+
+/** A foto como o painel recebe. */
+function paraPainel(f, link, metas) {
+  return {
+    id: f.id, largura: f.largura, altura: f.altura, cor: f.cor, frase: f.frase, area: f.area, created_at: f.created_at,
+    url: link(f.path), url_mini: link(f.path_mini),
+    meta: metas.get(f.meta_vida_id || f.meta_id) || null,
+    quadro: f.quadro && typeof f.quadro === 'object' ? f.quadro : null,
+    moldura: f.moldura || null,
+    recorte: f.recorte && typeof f.recorte === 'object' ? f.recorte : null,
+  };
+}
 
 /** Menor ordem das fotos da pessoa, menos 1: a foto vai para o começo. */
 async function primeiraOrdem(db, u) {
@@ -104,7 +193,7 @@ async function primeiraOrdem(db, u) {
 }
 
 async function fotoDaPessoa(db, u, id) {
-  const f = ok(await db.from('mapa_sonhos_fotos').select(COLS).eq('id', id).eq('user_id', u).maybeSingle());
+  const f = ok(await comColunas256((novas) => db.from('mapa_sonhos_fotos').select(novas ? COLS_256 : COLS).eq('id', id).eq('user_id', u).maybeSingle()));
   if (!f) throw new ErroMapa('Foto não encontrada.', 404);
   return f;
 }
@@ -156,9 +245,9 @@ async function metasLigadas(db, u, grupoId, fotos, progressoVida) {
 async function listar(db, u, grupoId, progressoVida) {
   await limparPendentes(db, u).catch((e) => console.warn('[mapa] limpeza:', e.message));
   const [fotos, cfg] = await Promise.all([
-    db.from('mapa_sonhos_fotos').select(COLS).eq('user_id', u).eq('pronto', true)
-      .order('ordem').order('created_at', { ascending: false }).limit(MAX_FOTOS).then(ok),
-    db.from('mapa_sonhos').select('palavra').eq('user_id', u).maybeSingle().then(ok),
+    comColunas256((novas) => db.from('mapa_sonhos_fotos').select(novas ? COLS_256 : COLS).eq('user_id', u).eq('pronto', true)
+      .order('ordem').order('created_at', { ascending: false }).limit(MAX_FOTOS)).then(ok),
+    comColunas256((novas) => db.from('mapa_sonhos').select(novas ? 'palavra, modo, formato' : 'palavra').eq('user_id', u).maybeSingle()).then(ok),
   ]);
   const lista = fotos || [];
   const [link, metas] = await Promise.all([
@@ -167,11 +256,9 @@ async function listar(db, u, grupoId, progressoVida) {
   ]);
   return {
     palavra: (cfg && cfg.palavra) || null,
-    fotos: lista.map((f) => ({
-      id: f.id, largura: f.largura, altura: f.altura, cor: f.cor, frase: f.frase, area: f.area, created_at: f.created_at,
-      url: link(f.path), url_mini: link(f.path_mini),
-      meta: metas.get(f.meta_vida_id || f.meta_id) || null,
-    })),
+    modo: (cfg && cfg.modo) || null,
+    formato: (cfg && cfg.formato) || null,
+    fotos: lista.map((f) => paraPainel(f, link, metas)),
   };
 }
 
@@ -212,10 +299,7 @@ async function confirmar(db, u, id, grupoId, progressoVida) {
 async function umaFoto(db, u, id, grupoId, progressoVida) {
   const f = await fotoDaPessoa(db, u, id);
   const [link, metas] = await Promise.all([assinar(db, [f.path, f.path_mini]), metasLigadas(db, u, grupoId, [f], progressoVida)]);
-  return {
-    id: f.id, largura: f.largura, altura: f.altura, cor: f.cor, frase: f.frase, area: f.area, created_at: f.created_at,
-    url: link(f.path), url_mini: link(f.path_mini), meta: metas.get(f.meta_vida_id || f.meta_id) || null,
-  };
+  return paraPainel(f, link, metas);
 }
 
 async function editar(db, u, id, body, grupoId, progressoVida) {
@@ -248,13 +332,50 @@ async function remover(db, u, id) {
   return { ok: true };
 }
 
-async function salvarPalavra(db, u, palavra) {
-  const p = limparPalavra(palavra);
-  const linha = { palavra: p, updated_at: new Date().toISOString() };
+async function gravarConfig(db, u, campos) {
+  const linha = { ...campos, updated_at: new Date().toISOString() };
   const tem = ok(await db.from('mapa_sonhos').select('user_id').eq('user_id', u).maybeSingle());
   if (tem) ok(await db.from('mapa_sonhos').update(linha).eq('user_id', u));
   else ok(await db.from('mapa_sonhos').insert({ user_id: u, ...linha }));
+}
+
+async function salvarPalavra(db, u, palavra) {
+  const p = limparPalavra(palavra);
+  await gravarConfig(db, u, { palavra: p });
   return { palavra: p };
+}
+
+async function salvarAjustes(db, u, body) {
+  const l = limparAjustes(body);
+  if (l.erro) throw new ErroMapa(l.erro);
+  await gravarConfig(db, u, l.campos);
+  return l.campos;
+}
+
+/**
+ * Salva o quadro: lugar (no formato dado), moldura e zoom de várias fotos.
+ * A posição do OUTRO formato é mantida (o quadro deitado e o em pé são arranjos separados).
+ */
+async function salvarQuadro(db, u, body) {
+  const l = limparQuadro(body);
+  if (l.erro) throw new ErroMapa(l.erro);
+  const ids = l.itens.map((i) => i.id);
+  const atuais = ok(await db.from('mapa_sonhos_fotos').select('id, quadro').eq('user_id', u).in('id', ids));
+  const porId = new Map((atuais || []).map((f) => [f.id, f]));
+  if (porId.size !== ids.length) throw new ErroMapa('Foto não encontrada.', 404);
+  const agora = new Date().toISOString();
+  const tarefas = l.itens.map((it) => () => {
+    const campos = { updated_at: agora };
+    if (it.pos) {
+      const q = porId.get(it.id).quadro;
+      campos.quadro = { ...(q && typeof q === 'object' ? q : {}), [l.formato]: it.pos };
+    }
+    if ('moldura' in it) campos.moldura = it.moldura;
+    if ('recorte' in it) campos.recorte = it.recorte;
+    return db.from('mapa_sonhos_fotos').update(campos).eq('id', it.id).eq('user_id', u).then(ok);
+  });
+  for (let i = 0; i < tarefas.length; i += 10) await Promise.all(tarefas.slice(i, i + 10).map((t) => t()));
+  return { ok: true, salvas: tarefas.length };
 }
 
 /** As metas que dá para ligar a uma foto. */
@@ -284,7 +405,7 @@ async function apagarTudo(db, u) {
 }
 
 module.exports = {
-  AREAS, MAX_FRASE, MAX_PALAVRA, ErroMapa, faltaTabela, caminhoDoMapa,
-  limparEdicao, limparMedidas, progressoDinheiro, limparPalavra,
-  listar, preparar, confirmar, editar, remover, salvarPalavra, opcoes, apagarTudo,
+  AREAS, FORMATOS, MOLDURAS, MODOS, MAX_FRASE, MAX_PALAVRA, ErroMapa, faltaTabela, semColuna256, caminhoDoMapa,
+  limparEdicao, limparMedidas, progressoDinheiro, limparPalavra, limparPosicao, limparRecorte, limparQuadro, limparAjustes,
+  listar, preparar, confirmar, editar, remover, salvarPalavra, salvarAjustes, salvarQuadro, opcoes, apagarTudo,
 };
