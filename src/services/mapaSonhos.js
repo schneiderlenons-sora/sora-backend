@@ -21,6 +21,12 @@ const AREAS = ['carreira', 'estudos', 'saude', 'viagens', 'casa', 'familia', 'fi
 const FORMATOS = ['deitado', 'em_pe'];
 const MOLDURAS = ['simples', 'polaroid', 'fita'];
 const MODOS = ['quadro', 'mosaico'];
+// 257: tamanho do quadro e frases soltas.
+const TAMANHO_MAX = { deitado: 3, em_pe: 2 };
+const FONTES = ['simples', 'manuscrita', 'elegante', 'impacto', 'cursiva'];
+const FUNDOS = ['nenhum', 'papel', 'escuro'];
+const MAX_TEXTOS = 60;
+const MAX_TEXTO = 80;
 const MAX_FOTOS = 300;               // teto de bom senso; o espaço é o do Drive
 const MAX_FRASE = 90;
 const MAX_PALAVRA = 30;
@@ -32,7 +38,7 @@ class ErroMapa extends Error { constructor(m, st = 400) { super(m); this.status 
 const ok = ({ data, error }) => { if (error) throw error; return data; };
 const faltaTabela = (e) => /mapa_sonhos/.test(String(e && e.message)) && /(does not exist|schema cache|find the table)/i.test(String(e && e.message));
 // Coluna da 256 que ainda não existe: o mosaico segue sem ela.
-const semColuna256 = (e) => /(quadro|moldura|recorte|modo|formato)/.test(String(e && e.message)) && /(does not exist|schema cache|find the)/i.test(String(e && e.message));
+const semColuna256 = (e) => /(quadro|moldura|recorte|modo|formato|tamanho|textos)/.test(String(e && e.message)) && /(does not exist|schema cache|find the)/i.test(String(e && e.message));
 const caminhoDoMapa = (u, p) => espaco.caminhoDaPessoa(u, p) && String(p).startsWith(`${u}/mapa-`);
 
 // ── Regras puras ────────────────────────────────────────────────────────────
@@ -96,18 +102,30 @@ const arred = (v, c) => Math.round(v * 10 ** c) / 10 ** c;
  * O centro fica dentro do quadro; a foto pode passar da borda (como num quadro de verdade).
  * @returns {{x,y,l,r,z} | null}
  */
-function limparPosicao(p) {
+function limparPosicao(p, { lMin = 0.05, lMax = 1 } = {}) {
   if (!p || typeof p !== 'object') return null;
   const x = num(p.x), y = num(p.y), l = num(p.l), r = num(p.r ?? 0), z = num(p.z ?? 0);
   if (![x, y, l, r, z].every(Number.isFinite)) return null;
   const ang = ((((r + 180) % 360) + 360) % 360) - 180; // -180 a 180
-  return { x: arred(entre(x, 0, 1), 4), y: arred(entre(y, 0, 1), 4), l: arred(entre(l, 0.05, 1), 4), r: arred(ang, 1), z: Math.round(entre(z, -1e6, 1e6)) };
+  return { x: arred(entre(x, 0, 1), 4), y: arred(entre(y, 0, 1), 4), l: arred(entre(l, lMin, lMax), 4), r: arred(ang, 1), z: Math.round(entre(z, -1e6, 1e6)) };
 }
+/** Frase: l = tamanho da letra sobre a largura do quadro. */
+const limparPosicaoTexto = (p) => limparPosicao(p, { lMin: 0.012, lMax: 0.4 });
 
-/** Zoom dentro da moldura: z de 1 a 4, foco x/y de 0 a 1. 1× sem foco vira null. Pura. */
+/**
+ * Corte da foto (257): { x, y, w, h } em fração da foto. Também aceita o zoom
+ * antigo (256): { z, x, y }. Foto inteira / 1× vira null. Pura.
+ */
 function limparRecorte(c) {
   if (c == null) return null;
   if (typeof c !== 'object') return undefined;
+  if ('w' in c || 'h' in c) {
+    const w = num(c.w), h = num(c.h), x = num(c.x ?? 0), y = num(c.y ?? 0);
+    if (![w, h, x, y].every(Number.isFinite)) return undefined;
+    const W = arred(entre(w, 0.05, 1), 4), H = arred(entre(h, 0.05, 1), 4);
+    const r = { x: arred(entre(x, 0, 1 - W), 4), y: arred(entre(y, 0, 1 - H), 4), w: W, h: H };
+    return r.w === 1 && r.h === 1 ? null : r;
+  }
   const z = num(c.z ?? 1), x = num(c.x ?? 0.5), y = num(c.y ?? 0.5);
   if (![z, x, y].every(Number.isFinite)) return undefined;
   const r = { z: arred(entre(z, 1, 4), 3), x: arred(entre(x, 0, 1), 4), y: arred(entre(y, 0, 1), 4) };
@@ -140,9 +158,62 @@ function limparQuadro(body = {}) {
   return { formato, itens: [...porId.values()] };
 }
 
-/** Modo (quadro/mosaico) e formato (deitado/em pé). Pura. */
+/** Tamanho do quadro: { formato: 1 a N }, de meio em meio. Pura. */
+function limparTamanho(v) {
+  if (v == null) return null;
+  if (typeof v !== 'object' || Array.isArray(v)) return undefined;
+  const out = {};
+  for (const [k, x] of Object.entries(v)) {
+    if (!FORMATOS.includes(k)) return undefined;
+    const n = num(x);
+    if (!Number.isFinite(n)) return undefined;
+    out[k] = Math.round(entre(n, 1, TAMANHO_MAX[k]) * 2) / 2;
+  }
+  return out;
+}
+
+/** Texto da frase: até 3 linhas e 80 letras. Pura. */
+function limparLinhas(v) {
+  if (v == null) return null;
+  const linhas = String(v).replace(/\r/g, '').split('\n')
+    .map((l) => l.replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim()).filter(Boolean).slice(0, 3);
+  const t = linhas.join('\n').slice(0, MAX_TEXTO).trim();
+  return t || null;
+}
+
+/**
+ * As frases soltas do quadro (a lista inteira, que substitui a salva). Pura.
+ * @returns {{ textos } | { erro }}
+ */
+function limparTextos(lista) {
+  if (!Array.isArray(lista)) return { erro: 'Frases inválidas.' };
+  if (lista.length > MAX_TEXTOS) return { erro: `O quadro aceita até ${MAX_TEXTOS} frases.` };
+  const vistos = new Set();
+  const textos = [];
+  for (const t of lista) {
+    if (!t || typeof t.id !== 'string' || !/^[0-9a-f-]{36}$/i.test(t.id) || vistos.has(t.id)) return { erro: 'Frase inválida.' };
+    vistos.add(t.id);
+    const texto = limparLinhas(t.texto);
+    if (!texto) continue; // frase vazia some
+    const quadro = {};
+    if (t.quadro && typeof t.quadro === 'object') {
+      for (const f of FORMATOS) if (t.quadro[f]) { const p = limparPosicaoTexto(t.quadro[f]); if (!p) return { erro: 'Posição inválida.' }; quadro[f] = p; }
+    }
+    textos.push({
+      id: t.id, texto,
+      fonte: FONTES.includes(t.fonte) ? t.fonte : 'simples',
+      cor: typeof t.cor === 'string' && /^#[0-9a-f]{6}$/i.test(t.cor) ? t.cor.toLowerCase() : '#1f2937',
+      fundo: FUNDOS.includes(t.fundo) ? t.fundo : 'nenhum',
+      quadro,
+    });
+  }
+  return { textos };
+}
+
+/** Modo (quadro/mosaico), formato (deitado/em pé) e tamanho do quadro. Pura. */
 function limparAjustes(body = {}) {
   const campos = {};
+  if ('tamanho' in body) { const t = limparTamanho(body.tamanho); if (t === undefined) return { erro: 'Tamanho do quadro inválido.' }; campos.tamanho = t; }
   if ('modo' in body) { if (body.modo != null && !MODOS.includes(body.modo)) return { erro: 'Modo inválido.' }; campos.modo = body.modo || null; }
   if ('formato' in body) { if (body.formato != null && !FORMATOS.includes(body.formato)) return { erro: 'Formato inválido.' }; campos.formato = body.formato || null; }
   if (!Object.keys(campos).length) return { erro: 'Nada para salvar.' };
@@ -172,6 +243,16 @@ async function comColunas256(fazer) {
   const r = await fazer(true);
   if (r.error && semColuna256(r.error)) return fazer(false);
   return r;
+}
+
+/** Palavra, modo, formato, tamanho e frases. Sem a 257 (ou a 256), lê o que existe. */
+async function configDoMapa(db, u) {
+  for (const cols of ['palavra, modo, formato, tamanho, textos', 'palavra, modo, formato', 'palavra']) {
+    const r = await db.from('mapa_sonhos').select(cols).eq('user_id', u).maybeSingle();
+    if (!r.error) return r.data;
+    if (!semColuna256(r.error)) throw r.error;
+  }
+  return null;
 }
 
 /** A foto como o painel recebe. */
@@ -247,7 +328,7 @@ async function listar(db, u, grupoId, progressoVida) {
   const [fotos, cfg] = await Promise.all([
     comColunas256((novas) => db.from('mapa_sonhos_fotos').select(novas ? COLS_256 : COLS).eq('user_id', u).eq('pronto', true)
       .order('ordem').order('created_at', { ascending: false }).limit(MAX_FOTOS)).then(ok),
-    comColunas256((novas) => db.from('mapa_sonhos').select(novas ? 'palavra, modo, formato' : 'palavra').eq('user_id', u).maybeSingle()).then(ok),
+    configDoMapa(db, u),
   ]);
   const lista = fotos || [];
   const [link, metas] = await Promise.all([
@@ -258,6 +339,8 @@ async function listar(db, u, grupoId, progressoVida) {
     palavra: (cfg && cfg.palavra) || null,
     modo: (cfg && cfg.modo) || null,
     formato: (cfg && cfg.formato) || null,
+    tamanho: (cfg && cfg.tamanho && typeof cfg.tamanho === 'object') ? cfg.tamanho : null,
+    textos: (cfg && Array.isArray(cfg.textos)) ? cfg.textos : [],
     fotos: lista.map((f) => paraPainel(f, link, metas)),
   };
 }
@@ -352,6 +435,14 @@ async function salvarAjustes(db, u, body) {
   return l.campos;
 }
 
+/** Grava a lista inteira de frases soltas. */
+async function salvarTextos(db, u, body = {}) {
+  const l = limparTextos(body.textos);
+  if (l.erro) throw new ErroMapa(l.erro);
+  await gravarConfig(db, u, { textos: l.textos });
+  return { textos: l.textos };
+}
+
 /**
  * Salva o quadro: lugar (no formato dado), moldura e zoom de várias fotos.
  * A posição do OUTRO formato é mantida (o quadro deitado e o em pé são arranjos separados).
@@ -405,7 +496,7 @@ async function apagarTudo(db, u) {
 }
 
 module.exports = {
-  AREAS, FORMATOS, MOLDURAS, MODOS, MAX_FRASE, MAX_PALAVRA, ErroMapa, faltaTabela, semColuna256, caminhoDoMapa,
-  limparEdicao, limparMedidas, progressoDinheiro, limparPalavra, limparPosicao, limparRecorte, limparQuadro, limparAjustes,
-  listar, preparar, confirmar, editar, remover, salvarPalavra, salvarAjustes, salvarQuadro, opcoes, apagarTudo,
+  AREAS, FORMATOS, MOLDURAS, MODOS, FONTES, FUNDOS, MAX_TEXTOS, MAX_FRASE, MAX_PALAVRA, ErroMapa, faltaTabela, semColuna256, caminhoDoMapa,
+  limparEdicao, limparMedidas, progressoDinheiro, limparPalavra, limparPosicao, limparPosicaoTexto, limparRecorte, limparQuadro, limparAjustes, limparTamanho, limparTextos,
+  listar, preparar, confirmar, editar, remover, salvarPalavra, salvarAjustes, salvarQuadro, salvarTextos, opcoes, apagarTudo,
 };

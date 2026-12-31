@@ -148,6 +148,34 @@ const semVida = async (rows) => rows.map((m) => ({ ...m, progresso: { pct: 40, a
   ok('sem a 256 a lista segue', ls.fotos.length === 1 && ls.fotos[0].quadro === null && ls.modo === null, ls);
   ok('erro da 256 reconhecido', M.semColuna256(new Error("Could not find the 'quadro' column of 'mapa_sonhos_fotos' in the schema cache")) && !M.semColuna256(new Error("Could not find the table 'public.mapa_sonhos' in the schema cache")));
 
+  // ── 257: corte, tamanho do quadro, frases ──
+  ok('corte limpo', JSON.stringify(M.limparRecorte({ x: 0.1, y: 0.2, w: 0.5, h: 0.6 })) === '{"x":0.1,"y":0.2,"w":0.5,"h":0.6}');
+  ok('corte não sai da foto', (() => { const c = M.limparRecorte({ x: 0.9, y: -1, w: 0.5, h: 2 }); return c.x === 0.5 && c.y === 0 && c.h === 1; })());
+  ok('corte mínimo 5%', M.limparRecorte({ x: 0, y: 0, w: 0, h: 0.5 }).w === 0.05);
+  ok('foto inteira vira null', M.limparRecorte({ x: 0, y: 0, w: 1, h: 1 }) === null);
+  ok('corte torto recusa', M.limparRecorte({ w: 'a', h: 1 }) === undefined);
+  ok('zoom antigo ainda vale', M.limparRecorte({ z: 2, x: 0.5, y: 0.5 }).z === 2);
+  const LT = M.limparTamanho;
+  ok('tamanho', JSON.stringify(LT({ deitado: 1.7, em_pe: 9 })) === '{"deitado":1.5,"em_pe":2}' && LT({ deitado: 0 }).deitado === 1 && LT({ deitado: 3.9 }).deitado === 3);
+  ok('tamanho torto', LT({ redondo: 1 }) === undefined && LT({ deitado: 'a' }) === undefined && LT([1]) === undefined && LT(null) === null);
+  ok('ajustes com tamanho', JSON.stringify(M.limparAjustes({ tamanho: { deitado: 2 } }).campos) === '{"tamanho":{"deitado":2}}' && !!M.limparAjustes({ tamanho: 'x' }).erro);
+  const LX = M.limparTextos;
+  const tx = (o) => ({ id: ID(70), texto: 'Coragem', ...o });
+  ok('frase limpa', JSON.stringify(LX([tx({ fonte: 'impacto', cor: '#FF0000', fundo: 'papel', quadro: { deitado: { x: 0.5, y: 0.5, l: 0.08, r: -4, z: 9 } } })]).textos[0])
+    === JSON.stringify({ id: ID(70), texto: 'Coragem', fonte: 'impacto', cor: '#ff0000', fundo: 'papel', quadro: { deitado: { x: 0.5, y: 0.5, l: 0.08, r: -4, z: 9 } } }));
+  ok('frase: padrões', (() => { const t = LX([tx({ fonte: 'comic', cor: 'red', fundo: 'neon' })]).textos[0]; return t.fonte === 'simples' && t.cor === '#1f2937' && t.fundo === 'nenhum' && JSON.stringify(t.quadro) === '{}'; })());
+  ok('frase: até 3 linhas e 80 letras', (() => { const t = LX([tx({ texto: ' a \n\n b \n c \n d ' })]).textos[0].texto; return t === 'a\nb\nc' && LX([tx({ texto: 'x'.repeat(200) })]).textos[0].texto.length === 80; })());
+  ok('frase vazia some', LX([tx({ texto: '  \n ' })]).textos.length === 0);
+  ok('frase: letra entre 1,2% e 40%', LX([tx({ quadro: { em_pe: { x: 0, y: 0, l: 0.001 } } })]).textos[0].quadro.em_pe.l === 0.012 && LX([tx({ quadro: { em_pe: { x: 0, y: 0, l: 3 } } })]).textos[0].quadro.em_pe.l === 0.4);
+  ok('frase torta recusa', !!LX('x').erro && !!LX([{ id: 'x', texto: 'a' }]).erro && !!LX([tx(), tx()]).erro && !!LX([tx({ quadro: { deitado: { x: 'a' } } })]).erro);
+  ok('frases: no máximo 60', !!LX(Array.from({ length: 61 }, (_, k) => ({ id: ID(100 + k), texto: 'a' }))).erro);
+  const T2 = banco({ mapa_sonhos: [{ user_id: U, palavra: 'Fé', modo: 'quadro' }] });
+  await M.salvarTextos(T2, U, { textos: [tx({ fonte: 'manuscrita' })] });
+  await M.salvarAjustes(T2, U, { tamanho: { deitado: 2.5 } });
+  const lt = await M.listar(T2, U, G, semVida);
+  ok('frases e tamanho voltam na lista', lt.textos.length === 1 && lt.textos[0].fonte === 'manuscrita' && lt.tamanho.deitado === 2.5 && lt.palavra === 'Fé' && lt.modo === 'quadro', lt);
+  ok('sem a 257: lista vazia de frases', ls.textos.length === 0 && ls.tamanho === null);
+
   console.log(`${n} verificações · ${f ? `${f} FALHAS` : 'todas ok'}`);
   if (f) process.exit(1);
 })();

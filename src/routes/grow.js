@@ -1904,5 +1904,6 @@ router.put('/mapa-sonhos/palavra', auth, requireGrow, rotaMapa((u, q) => mapa.sa
 // Quadro livre (migration 256): lugar/moldura/zoom das fotos e o modo/formato escolhidos.
 router.put('/mapa-sonhos/quadro', auth, requireGrow, rotaMapa((u, q) => mapa.salvarQuadro(supabase, u, q.body || {})));
 router.put('/mapa-sonhos/ajustes', auth, requireGrow, rotaMapa((u, q) => mapa.salvarAjustes(supabase, u, q.body || {})));
+router.put('/mapa-sonhos/textos', auth, requireGrow, rotaMapa((u, q) => mapa.salvarTextos(supabase, u, q.body || {})));
 
 module.exports = router;
