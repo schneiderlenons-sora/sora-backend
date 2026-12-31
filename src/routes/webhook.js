@@ -601,7 +601,10 @@ async function processarMensagem({ phone, mensagem, imageUrl, legendaImg, docInf
     }
 
     // Se regex nao identificou, tenta classificar Finance vs Grow (usuarios com acesso ao Grow)
-    if (!data && temAcessoGrow(user)) {
+    // ⚠️ Frase com valor em dinheiro é gasto: vai direto pra IA de Finanças. Sem isso,
+    // "compra na farmácia, 10 reais e 90, remédio pra pressão" virava item da lista de
+    // compras (a classificação oscila). Ver services/valorNaFrase.js.
+    if (!data && temAcessoGrow(user) && !require('../services/valorNaFrase').temValorEmDinheiro(mensagem)) {
       const intencao = await classificarIntencao(mensagem);
       console.log(`🧭 [${phone}] intencao classificada: ${intencao}`);
       if (intencao === 'grow') {
