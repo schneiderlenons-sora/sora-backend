@@ -134,7 +134,7 @@ function limparRecorte(c) {
 
 /**
  * O que veio para salvar no quadro. Pura.
- * body = { formato, itens: [{ id, pos?, moldura?, recorte? }] }
+ * body = { formato, itens: [{ id, pos?, moldura?, recorte?, fora? }] }
  * @returns {{ formato, itens } | { erro }}
  */
 function limparQuadro(body = {}) {
@@ -153,9 +153,32 @@ function limparQuadro(body = {}) {
       saida.moldura = it.moldura === 'simples' ? null : it.moldura || null;
     }
     if ('recorte' in it) { const c = limparRecorte(it.recorte); if (c === undefined) return { erro: 'Zoom inválido.' }; saida.recorte = c; }
+    if ('fora' in it) saida.fora = it.fora === true;
     porId.set(it.id, saida);
   }
   return { formato, itens: [...porId.values()] };
+}
+
+/**
+ * Aplica a mudança de UM formato no quadro da foto. Pura.
+ * Cada formato é um quadro à parte: lugar em quadro[formato]; moldura, corte e
+ * "fora deste quadro" em quadro.ajuste[formato]. As colunas moldura/recorte
+ * (256/257) ficam como valor antigo, valendo para o formato que ainda não tem o seu.
+ * Espelho em lib/mapa-sonhos.ts (aplicarNoQuadro).
+ */
+function aplicarNoQuadro(q, formato, it) {
+  const out = { ...(q && typeof q === 'object' && !Array.isArray(q) ? q : {}) };
+  if (it.pos) out[formato] = it.pos;
+  if ('moldura' in it || 'recorte' in it || 'fora' in it) {
+    const aj = { ...(out.ajuste && typeof out.ajuste === 'object' ? out.ajuste : {}) };
+    const a = { ...(aj[formato] && typeof aj[formato] === 'object' ? aj[formato] : {}) };
+    if ('moldura' in it) a.moldura = it.moldura ?? null;
+    if ('recorte' in it) a.recorte = it.recorte ?? null;
+    if ('fora' in it) { if (it.fora) a.fora = true; else delete a.fora; }
+    aj[formato] = a;
+    out.ajuste = aj;
+  }
+  return out;
 }
 
 /** Tamanho do quadro: { formato: 1 a N }, de meio em meio. Pura. */
@@ -456,13 +479,7 @@ async function salvarQuadro(db, u, body) {
   if (porId.size !== ids.length) throw new ErroMapa('Foto não encontrada.', 404);
   const agora = new Date().toISOString();
   const tarefas = l.itens.map((it) => () => {
-    const campos = { updated_at: agora };
-    if (it.pos) {
-      const q = porId.get(it.id).quadro;
-      campos.quadro = { ...(q && typeof q === 'object' ? q : {}), [l.formato]: it.pos };
-    }
-    if ('moldura' in it) campos.moldura = it.moldura;
-    if ('recorte' in it) campos.recorte = it.recorte;
+    const campos = { updated_at: agora, quadro: aplicarNoQuadro(porId.get(it.id).quadro, l.formato, it) };
     return db.from('mapa_sonhos_fotos').update(campos).eq('id', it.id).eq('user_id', u).then(ok);
   });
   for (let i = 0; i < tarefas.length; i += 10) await Promise.all(tarefas.slice(i, i + 10).map((t) => t()));
@@ -497,6 +514,6 @@ async function apagarTudo(db, u) {
 
 module.exports = {
   AREAS, FORMATOS, MOLDURAS, MODOS, FONTES, FUNDOS, MAX_TEXTOS, MAX_FRASE, MAX_PALAVRA, ErroMapa, faltaTabela, semColuna256, caminhoDoMapa,
-  limparEdicao, limparMedidas, progressoDinheiro, limparPalavra, limparPosicao, limparPosicaoTexto, limparRecorte, limparQuadro, limparAjustes, limparTamanho, limparTextos,
+  limparEdicao, limparMedidas, progressoDinheiro, limparPalavra, limparPosicao, limparPosicaoTexto, limparRecorte, limparQuadro, aplicarNoQuadro, limparAjustes, limparTamanho, limparTextos,
   listar, preparar, confirmar, editar, remover, salvarPalavra, salvarAjustes, salvarQuadro, salvarTextos, opcoes, apagarTudo,
 };
