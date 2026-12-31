@@ -167,7 +167,10 @@ async function usoDoDrive(supabase, userId) {
   const anexos = await lerTudo(() => supabase.from('compromisso_anexos').select('path').eq('user_id', userId).eq('pronto', true)).catch(() => null);
   // Arquivos de tarefa e subtarefa (223), idem.
   const deTarefa = await lerTudo(() => supabase.from('tarefa_anexos').select('path').eq('user_id', userId).eq('pronto', true)).catch(() => null);
-  const usados = itens ? new Set([...itens.map((i) => i.arquivo_url), ...(anexos || []).map((a) => a.path), ...(deTarefa || []).map((a) => a.path)]) : null;
+  // Fotos do Mapa dos sonhos (255): a grande e a pequena, idem.
+  const doMapa = await lerTudo(() => supabase.from('mapa_sonhos_fotos').select('path, path_mini').eq('user_id', userId).eq('pronto', true)).catch(() => null);
+  const usados = itens ? new Set([...itens.map((i) => i.arquivo_url), ...(anexos || []).map((a) => a.path), ...(deTarefa || []).map((a) => a.path),
+    ...(doMapa || []).flatMap((f) => [f.path, f.path_mini])]) : null;
   return { ...somarUso(userId, objetos, usados), limite: limiteCom(pacote.gb), gbExtra: pacote.gb, vende: pacote.pronto };
 }
 

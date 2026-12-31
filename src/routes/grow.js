@@ -1877,4 +1877,28 @@ router.delete('/metas-vida/:id', auth, requireGrow, async (req, res) => {
   } catch (err) { console.error('[metas-vida] apagar:', err.message); res.status(500).json({ erro: 'Não foi possível apagar a meta.' }); }
 });
 
+// ═══════════════════════════════════════════════════════════════════════
+// MAPA DOS SONHOS (migration 255) — fotos das metas num mosaico, dentro de
+// Metas de vida. Regras em services/mapaSonhos.js (eval:mapa-sonhos). As fotos
+// contam no espaço do Drive.
+// ═══════════════════════════════════════════════════════════════════════
+const mapa = require('../services/mapaSonhos');
+const progressoVida = (u) => (rows) => montarMetas(u, rows);
+const rotaMapa = (fn) => async (req, res) => {
+  try { res.json(await fn(req.userRow.id, req)); }
+  catch (e) {
+    if (e.status) return res.status(e.status).json({ erro: e.message });
+    if (mapa.faltaTabela(e)) return res.status(503).json({ erro: 'O mapa dos sonhos está sendo liberado. Tente de novo daqui a pouco.', motivo: 'migration_255' });
+    console.error('[mapa-sonhos]', e.message);
+    res.status(500).json({ erro: 'Não consegui salvar agora. Tente de novo.' });
+  }
+};
+router.get('/mapa-sonhos', auth, requireGrow, rotaMapa((u, q) => mapa.listar(supabase, u, q.userRow.grupo_ativo, progressoVida(u))));
+router.get('/mapa-sonhos/opcoes', auth, requireGrow, rotaMapa((u, q) => mapa.opcoes(supabase, u, q.userRow.grupo_ativo)));
+router.post('/mapa-sonhos/fotos', auth, requireGrow, rotaMapa((u, q) => mapa.preparar(supabase, u, q.body || {})));
+router.post('/mapa-sonhos/fotos/:id/confirmar', auth, requireGrow, rotaMapa((u, q) => mapa.confirmar(supabase, u, q.params.id, q.userRow.grupo_ativo, progressoVida(u))));
+router.put('/mapa-sonhos/fotos/:id', auth, requireGrow, rotaMapa((u, q) => mapa.editar(supabase, u, q.params.id, q.body || {}, q.userRow.grupo_ativo, progressoVida(u))));
+router.delete('/mapa-sonhos/fotos/:id', auth, requireGrow, rotaMapa((u, q) => mapa.remover(supabase, u, q.params.id)));
+router.put('/mapa-sonhos/palavra', auth, requireGrow, rotaMapa((u, q) => mapa.salvarPalavra(supabase, u, (q.body || {}).palavra)));
+
 module.exports = router;

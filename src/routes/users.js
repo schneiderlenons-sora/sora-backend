@@ -262,6 +262,9 @@ router.post('/resetar', auth, async (req, res) => {
       if (mv.error && !require('../services/metaVida').tabelaFaltando(mv.error)) {
         return res.status(500).json({ erro: `Falha ao apagar as metas de vida: ${mv.error.message}` });
       }
+      // Mapa dos sonhos (255): fotos (arquivos inclusive) e a palavra do ano.
+      try { await require('../services/mapaSonhos').apagarTudo(supabase, user_id); }
+      catch (e) { return res.status(500).json({ erro: `Falha ao apagar o mapa dos sonhos: ${e.message}` }); }
     }
 
     res.json({ ok: true, resetado: { financas, negocios, grow, colecoes } });
