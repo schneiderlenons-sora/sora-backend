@@ -523,6 +523,11 @@ router.post('/conectar', auth, exigirAcesso, exigirConfigurado, exigirPermissao(
  */
 function erroDeConexaoParaCliente(err) {
   const st = err && err.status;
+  // 402 = plano da Sora no provedor inativo ou fatura atrasada: problema NOSSO.
+  // Ia como 502 genérico, escondido atrás da janela (Erivelto, 31/12/2026).
+  if (st === 402) {
+    return { status: 503, erro: 'A conexão de bancos está fora do ar agora, do nosso lado, e já estamos resolvendo. Tente de novo mais tarde.' };
+  }
   // Provedor fora do ar, instável ou sem resposta (rede): não é nada que a
   // pessoa fez, e tentar de novo depois resolve.
   if (!st || st >= 500 || st === 429) {

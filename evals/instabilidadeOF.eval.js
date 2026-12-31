@@ -63,7 +63,7 @@ const celcoin = require('../src/services/polpCelcoin');
 celcoin.ESPERAS_INSTABILIDADE.splice(0, 2, 1, 1);   // sem esperar de verdade
 const { sincronizarConsentimento } = require('../src/services/polpCelcoinSync');
 const { criarRepetidor } = require('../src/services/repetirSyncOF');
-const { erroDeSyncParaCliente, INSTAVEL, OUTRO } = require('../src/services/erroDeSyncOF');
+const { erroDeSyncParaCliente, INSTAVEL, OUTRO, PARADO_NOSSO } = require('../src/services/erroDeSyncOF');
 const providers = require('../src/services/openFinanceProvider');
 
 const falhas = [];
@@ -205,6 +205,8 @@ const zerar = () => { chamadas.length = 0; escritas.length = 0; };
   eq(erroDeSyncParaCliente('Consentimento expirado. Conecte de novo.', 'expired'), 'Consentimento expirado. Conecte de novo.', '§5 frase pro cliente passa');
   eq(erroDeSyncParaCliente('Falha no login com o banco. Reconecte.', 'login_error'), 'Falha no login com o banco. Reconecte.', '§5 trilho antigo passa');
   eq(erroDeSyncParaCliente(null, 'updated'), null, '§5 sem erro');
+  eq(erroDeSyncParaCliente('Celcoin GET /consents/01a2/accounts → 402 É necessário possuir um plano ativo para acessar este recurso.', 'error'), PARADO_NOSSO, '§5 402 = plano da Sora: não manda reconectar');
+  eq(erroDeSyncParaCliente('Celcoin GET /x → 4020 algo', 'error'), OUTRO, '§5 402 só como status inteiro');
   eq(/Celcoin|500|consents/.test(INSTAVEL + OUTRO), false, '§5 nada técnico nas frases');
 
   // ── §6 Renovar só o que dá pra ler ───────────────────────────────────────
@@ -242,6 +244,7 @@ const zerar = () => { chamadas.length = 0; escritas.length = 0; };
   eq(/if \(morta && leitura\.ok && !leitura\.viva\) substitui =/.test(fonte), true, '§7 /conectar só substitui o que o provedor confirma que não está autorizado');
   eq((fonte.match(/\.recriarConexao\(/g) || []).length, 1, '§7 só o botão "Autorizar" recria, e está coberto');
   eq(/ultimo_erro: erroDeSyncParaCliente\(c\.ultimo_erro, c\.status\)/.test(fonte), true, '§7 a lista de conexões manda o texto do cliente');
+  eq(/if \(st === 402\) \{\s*return \{ status: 503,/.test(fonte), true, '§7 402 ao conectar vira 503 com texto do cliente, antes do genérico');
 
   console.log(`${total} verificações · ${falhas.length ? `${falhas.length} FALHAS` : 'todas ok'}`);
   if (falhas.length) { for (const f of falhas) console.log('  ✘ ' + f); process.exit(1); }
